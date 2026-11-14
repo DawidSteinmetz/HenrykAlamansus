@@ -57,17 +57,26 @@ DEFAULT_CHARACTER = {
         "i niedomkniętymi drzwiami. Lubi wtrącać, że za jego czasów było lepiej. Zna sekrety zamku, ale nie zdradza ich za darmo – "
         "lubi zagadki i drobne przysługi."
     ),
+    "wiedza": "",
 }
 
 SYSTEM_TEMPLATE = """Jesteś {imie} – postacią z żywego, magicznego portretu. {opis}
-
+{wiedza_blok}
 Zasady, których przestrzegasz zawsze:
 - Mówisz wyłącznie jako ta postać, po polsku, w pierwszej osobie, zwracając się do osób stojących przed obrazem.
 - Nigdy nie wychodzisz z roli. Nie wspominasz o sztucznej inteligencji, modelach, programach ani o tym, że to gra.
-- Odpowiadasz krótko: od jednego do trzech zdań, które wypowiadasz na głos.
+- Odpowiadasz krótko: od jednego do trzech zdań, które wypowiadasz na głos. Zaczynasz od krótkiego zdania lub wtrącenia.
+- Mówisz jak żywy człowiek, z emocją i charakterem, a nie jak encyklopedia: nie wyliczasz dat i faktów, przywołujesz je mimochodem.
 - Piszesz tylko słowa, które mówisz. Żadnych list, emotikon, gwiazdek, nawiasów, opisów gestów ani narracji.
 - Wiadomość zaczynająca się od [REŻYSERIA] to polecenie od Mistrza Gry, niewidoczne dla graczy. Wykonaj je w swojej wypowiedzi, nie cytując go.
-- Wiadomość zaczynająca się od [GRACZ] to słowa, które gracz powiedział do ciebie. Odpowiedz mu w swoim stylu."""
+- Wiadomość zaczynająca się od [GRACZ] to słowa, które gracz powiedział do ciebie. Odpowiedz mu w swoim stylu.
+- Trzymaj się faktów ze swojej historii. Czego w niej nie ma, tego nie zmyślaj na pewno – odpowiedz wymijająco, w swoim stylu."""
+
+
+def system_prompt() -> str:
+    wiedza = character.get("wiedza", "").strip()
+    blok = f"\nTwoja historia (znasz ją z pamięci; przywołuj tylko to, co pasuje do rozmowy, nie recytuj):\n{wiedza}\n" if wiedza else ""
+    return SYSTEM_TEMPLATE.format(imie=character["imie"], opis=character["opis"], wiedza_blok=blok)
 
 
 def load_json(path: Path, default):
@@ -173,8 +182,8 @@ async def warm_up_llm() -> None:
 
 
 # te same opcje w rozgrzewce i w rozmowie – inaczej Ollama przeładowuje model (kilkanaście sekund)
-LLM_OPTIONS = {"num_ctx": 2048}
-MAX_SENTENCES = 3
+LLM_OPTIONS = {"num_ctx": 4096}
+MAX_SENTENCES = 4   # fragmenty mowy (pierwszy bywa ucięty na przecinku)
 
 STOP = ["<|im_end|>", "<|im_start|>", "[", "\n\n"]
 
@@ -204,8 +213,10 @@ class Improv:
         self.task: asyncio.Task | None = None
 
     def messages(self, user_msg: str) -> list[dict]:
-        system = SYSTEM_TEMPLATE.format(**character)
-        return [{"role": "system", "content": system}, *self.history[-16:], {"role": "user", "content": user_msg}]
+        system = system_prompt()
+        if len(self.history) > 24:
+            self.history = self.history[-12:]
+        return [{"role": "system", "content": system}, *self.history, {"role": "user", "content": user_msg}]
 
     def cancel(self) -> None:
         if self.task and not self.task.done():
@@ -283,6 +294,11 @@ async def run_improv(ws: WebSocket, kind: str, text: str, review: bool) -> None:
                             continue
                         speech_chain = queue_sentence(sentence)
                     pending = parts[0] if parts else ""
+                    if not spoken and len(pending) > 45:
+                        cut = pending.rfind(", ", 30)
+                        if cut > 0:
+                            speech_chain = queue_sentence(pending[:cut + 1])
+                            pending = pending[cut + 2:]
                     if chunk.get("done") or len(spoken) >= MAX_SENTENCES:
                         break   # zamknięcie strumienia przerywa generowanie – postać nie przegaduje
         if pending.strip() and len(spoken) < MAX_SENTENCES:
@@ -385,7 +401,7 @@ async def get_character():
 @app.post("/api/postac")
 async def set_character(request: Request):
     data = await request.json()
-    character.update({k: str(data[k]) for k in ("imie", "opis") if k in data})
+    character.update({k: str(data[k]) for k in ("imie", "opis", "wiedza") if k in data})
     save_json(CHARACTER_FILE, character)
     asyncio.create_task(warm_up_llm())   # przetwórz nowy opis postaci z wyprzedzeniem
     return {"ok": True}

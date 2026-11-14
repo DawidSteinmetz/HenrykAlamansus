@@ -113,11 +113,19 @@ $('#save').onclick = () => {
 // ---- postać
 async function loadCharacter() {
   const c = await (await fetch('/api/postac')).json();
-  $('#char-name').value = c.imie; $('#char-desc').value = c.opis;
+  $('#char-name').value = c.imie; $('#char-desc').value = c.opis; $('#char-know').value = c.wiedza || '';
+  knowLen();
 }
+function knowLen() {
+  const n = $('#char-know').value.length + $('#char-desc').value.length;
+  $('#know-len').textContent = `${n} znaków opisu` + (n > 5000 ? ' – dużo, odpowiedzi mogą zwolnić' : '');
+}
+$('#char-know').addEventListener('input', knowLen);
+$('#char-desc').addEventListener('input', knowLen);
 $('#char-save').onclick = async () => {
   const r = await fetch('/api/postac', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ imie: $('#char-name').value.trim(), opis: $('#char-desc').value.trim() }) });
+    body: JSON.stringify({ imie: $('#char-name').value.trim(), opis: $('#char-desc').value.trim(),
+                           wiedza: $('#char-know').value.trim() }) });
   note(r.ok ? 'Zapisano postać.' : 'Błąd zapisu postaci.', !r.ok);
 };
 

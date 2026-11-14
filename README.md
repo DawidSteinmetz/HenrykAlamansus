@@ -21,6 +21,8 @@ W panelu przełącz na **Improwizacja**:
 - **🗣 Gracz mówi**: wpisujesz, co gracz powiedział do obrazu, a postać odpowiada.
 - **Najpierw pokaż mi tekst**: odpowiedź trafia do pola tekstowego. Poprawiasz ją i dopiero wtedy obraz ją mówi.
 - Postać pamięta ostatnie wymiany, a przycisk „wyczyść” kasuje pamięć. Kim jest postać, ustawiasz w sekcji „Postać”.
+- **Wiedza postaci** (sekcja „Postać”, plik `postac.json`) to biografia w krótkich punktach. Model trzyma się tych faktów.
+  Ważne: punkty, nie proza. Każde dodatkowe zdanie spowalnia odpowiedzi. Około 3–4 tys. znaków to rozsądny limit dla GTX 1070.
 
 Obraz zaczyna mówić, gdy tylko gotowe jest pierwsze zdanie, a kolejne dogrywa po kolei. Na GTX 1070 pierwsze słowa
 padają po około 2–3 s, a w tym czasie obraz robi minę zamyślenia. Odpowiedź ma najwyżej 3 zdania.

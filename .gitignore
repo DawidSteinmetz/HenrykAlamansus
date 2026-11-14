@@ -1,0 +1,8 @@
+﻿.venv/
+.python/
+cache/
+voices/
+ustawienia.json
+test.wav
+ollama/
+models/

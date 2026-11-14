@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ruchomy portret</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body.hide-cursor { cursor: none; }
+  #c { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+  #wake {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: rgba(0,0,0,.55); color: #e9d9b0; font: 600 28px Georgia, serif; letter-spacing: .04em;
+    cursor: pointer; text-align: center; line-height: 1.5;
+  }
+  #wake small { display: block; font: 15px system-ui, sans-serif; opacity: .7; letter-spacing: 0; }
+  #conn { position: fixed; right: 10px; bottom: 8px; width: 8px; height: 8px; border-radius: 50%; background: #a33; opacity: .7; }
+  #conn.ok { background: transparent; }
+  /* kalibracja */
+  .h { position: fixed; width: 14px; height: 14px; margin: -7px 0 0 -7px; border: 2px solid #fff; border-radius: 50%;
+       background: rgba(255,60,60,.6); cursor: grab; z-index: 5; box-shadow: 0 0 0 1px #000; }
+  .h span { position: absolute; left: 16px; top: -4px; color: #fff; font: 12px system-ui; white-space: nowrap; text-shadow: 0 0 3px #000, 0 0 3px #000; }
+  #calib { position: fixed; top: 10px; left: 10px; z-index: 6; background: rgba(20,16,12,.88); color: #eee; padding: 12px 14px;
+           font: 13px system-ui, sans-serif; border-radius: 8px; width: 250px; line-height: 1.45; }
+  #calib label { display: block; margin-top: 6px; }
+  #calib input[type=range] { width: 100%; }
+  #calib button { margin: 6px 4px 0 0; padding: 5px 9px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="wake">Kliknij, aby obudzić obraz<small>(odblokowuje dźwięk · klawisz F = pełny ekran)</small></div>
+<div id="conn"></div>
+<script src="/web/portret.js"></script>
+</body>
+</html>

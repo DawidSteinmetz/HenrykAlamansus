@@ -1,0 +1,14 @@
+{
+  "image": "/web/assets/portret.webp",
+  "width": 1672,
+  "height": 941,
+  "eyeL": [782, 302],
+  "eyeR": [928, 294],
+  "eyeW": 27,
+  "eyeH": 11,
+  "nose": [862, 388],
+  "mouthL": [826, 433],
+  "mouthR": [906, 431],
+  "chin": [862, 560],
+  "headTop": [870, 135]
+}

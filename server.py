@@ -13,6 +13,7 @@ import json
 import os
 import random
 import re
+from datetime import date, datetime
 import socket
 import subprocess
 import ssl
@@ -37,6 +38,9 @@ LANDMARKS_FILE = WEB / "assets" / "portret.json"
 PHRASES_FILE = ROOT / "kwestie.json"
 CHARACTER_FILE = ROOT / "postac.json"
 KNOWLEDGE_FILE = ROOT / "baza_wiedzy.json"
+CHRONICLE_FILE = ROOT / "kronika_1914.json"   # wydarzenia z datą i wagą 1–3
+ARCHIVE_DIR = ROOT / "archiwum"               # dzisiejsze rozmowy, jeden plik na dzień
+WORLD_SHIFT_YEARS = 112                       # węzeł bromberski: 2026 ↔ 1914
 TWITCH_FILE = ROOT / "twitch.json"
 GEMINI_FILE = ROOT / "gemini.json"   # klucz API Gemini – lokalnie, poza gitem
 GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
@@ -54,7 +58,9 @@ DEFAULT_SETTINGS = {
     "volume": 1.0,
     "mouth": 1.0,         # czułość ust
     "fire": 0.35,         # głośność kominka w tle (0 = wyłączony)
-    "snore": 0.8,         # głośność chrapania we śnie (0 = bez chrapania)
+    "snore": 0.8,
+    "story_tempo": 1.4,   # gawęda czytana wolniej niż zwykła mowa (length_scale Pipera)
+    "story_gap": 0.45,    # oddech między zdaniami gawędy [s]; między akapitami dwa razy dłużej         # głośność chrapania we śnie (0 = bez chrapania)
     "llm_model": "gemini:gemini-flash-latest",   # "gemini:<model>" = chmura Google, inaczej model lokalny z Ollamy
     "local_model": "SpeakLeash/bielik-4.5b-v3.0-instruct:Q8_0",   # zapas, gdy Gemini jest niedostępny
     "temperature": 0.8,
@@ -119,7 +125,110 @@ Zasady, których przestrzegasz zawsze:
 def system_prompt(user_msg: str = "") -> str:
     blok = relevant_knowledge(user_msg)
     return SYSTEM_TEMPLATE.format(imie=character["imie"], opis=character["opis"],
-                                  zachowanie=character.get("zachowanie", ""), wiedza_blok=blok) + filler_rule()
+                                  zachowanie=character.get("zachowanie", ""), wiedza_blok=blok) + filler_rule() \
+        + world_time_block() + archive_block()
+
+
+# ---------------------------------------------------------------- czas Henryka i pamięć rozmów
+DNI = ["poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela"]
+MIESIACE = ["stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca", "lipca", "sierpnia",
+            "września", "października", "listopada", "grudnia"]
+
+
+def world_today(real: date | None = None) -> date:
+    real = real or date.today()
+    try:
+        return real.replace(year=real.year - WORLD_SHIFT_YEARS)
+    except ValueError:                      # 29 lutego
+        return real.replace(year=real.year - WORLD_SHIFT_YEARS, day=28)
+
+
+def pl_date(d: date) -> str:
+    return f"{DNI[d.weekday()]}, {d.day} {MIESIACE[d.month - 1]} {d.year}"
+
+
+def world_time_block(real: date | None = None) -> str:
+    """Kronika przefiltrowana według pamięci Henryka: dziś dokładnie, im dalej wstecz, tym tylko ważniejsze."""
+    today = world_today(real)
+    buckets = {"DZIŚ – pamiętasz ze szwajcarską precyzją": [], "OSTATNI TYDZIEŃ – pamiętasz dobrze": [],
+               "OSTATNI MIESIĄC – pamiętasz ogólnie": [], "OSTATNIE PÓŁ ROKU – tylko kluczowe wydarzenia": [],
+               "WCZEŚNIEJSZE LATA – powierzchownie, mgliście": []}
+    keys = list(buckets)
+    for e in load_json(CHRONICLE_FILE, []):
+        try:
+            d = date.fromisoformat(e["data"])
+        except (KeyError, ValueError):
+            continue
+        age, w, txt = (today - d).days, int(e.get("waga", 1)), str(e.get("tekst", ""))
+        if age < 0:
+            continue                        # przyszłość – Henryk jej nie zna
+        when = f"{d.day} {MIESIACE[d.month - 1]}"
+        if age == 0:
+            buckets[keys[0]].append(txt)
+        elif age <= 7:
+            buckets[keys[1]].append(f"{when}: {txt}")
+        elif age <= 31 and w >= 2:
+            buckets[keys[2]].append(f"{when}: {txt}")
+        elif age <= 183 and w >= 3:
+            buckets[keys[3]].append(f"{when}: {txt}")
+        elif age > 183 and w >= 3:
+            buckets[keys[4]].append(f"{d.year}: {txt.split(':')[0].split(';')[0][:110]}")
+    if not buckets[keys[0]]:
+        buckets[keys[0]].append("Gazety i telegrafy nie przyniosły dziś przełomu; trwa to, co działo się w ostatnich dniach.")
+    lines = "\n".join(f"{k}:\n" + "\n".join(f"  - {x}" for x in v) for k, v in buckets.items() if v)
+    return (f"\n\nTWÓJ CZAS: u ciebie jest dziś {pl_date(today)} roku (u gości przed obrazem ten sam dzień, "
+            f"{WORLD_SHIFT_YEARS} lat później). Wszystko, co nastąpi po dzisiejszym dniu, to dla ciebie przyszłość: "
+            "nie znasz jej, możesz ją co najwyżej przeczuwać i dopytywać o nią gości z niepokojem.\n"
+            "Twoja pamięć wydarzeń świata (im dalej wstecz, tym mniej szczegółów):\n" + lines +
+            "\nO dniu dzisiejszym i ostatnim tygodniu możesz dopowiadać pewne fakty historyczne, które znasz, "
+            "ale nigdy nie wymyślaj liczb, nazwisk ani miejsc. O starszych sprawach mówisz ogólnie, jak o czymś, "
+            "co pamięta się już mgliście.")
+
+
+def archive_path(real: date | None = None) -> Path:
+    return ARCHIVE_DIR / f"{(real or date.today()).isoformat()}.jsonl"
+
+
+def archive_add(source: str, question: str, answer: str) -> None:
+    """Zapisuje każdą dzisiejszą wymianę – Henryk ma ją pamiętać co do słowa."""
+    if not answer:
+        return
+    ARCHIVE_DIR.mkdir(exist_ok=True)
+    row = {"czas": datetime.now().strftime("%H:%M"), "zrodlo": source, "pytanie": question, "odpowiedz": answer}
+    with archive_path().open("a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def archive_block(max_chars: int = 60000) -> str:
+    try:
+        rows = [json.loads(l) for l in archive_path().read_text(encoding="utf-8").splitlines() if l.strip()]
+    except (FileNotFoundError, json.JSONDecodeError):
+        return ""
+    if not rows:
+        return ""
+    lines = []
+    for r in rows:
+        q = (r.get("pytanie") or "").replace("\n", " ")
+        lines.append(f"[{r.get('czas', '')}] {q[:400]}\n   Ty: {r.get('odpowiedz', '')}" if q else f"[{r.get('czas', '')}] Ty: {r.get('odpowiedz', '')}")
+    text = "\n".join(lines)[-max_chars:]
+    return ("\n\nDZISIEJSZE ROZMOWY – pamiętasz je dokładnie, co do słowa. Wiesz, kto o co pytał i co już powiedziałeś. "
+            "Nie powtarzaj tych samych anegdot ani sformułowań; możesz się do nich odwoływać "
+            "(„jak już mówiłem…”, „wcześniej ktoś pytał…”):\n" + text)
+
+
+def compact_for_local(messages: list[dict], max_system: int = 5500) -> list[dict]:
+    """Mały lokalny model ma krótką pamięć: z archiwum zostaw tylko końcówkę."""
+    out = []
+    for m in messages:
+        c = m["content"]
+        if m["role"] == "system" and "OSTATNI MIESIĄC" in c and "O dniu dzisiejszym" in c:
+            a, rest = c.split("OSTATNI MIESIĄC", 1)
+            c = a + "O dniu dzisiejszym" + rest.split("O dniu dzisiejszym", 1)[1]
+        if m["role"] == "system" and len(c) > max_system and "DZISIEJSZE ROZMOWY" in c:
+            head, tail = c.split("DZISIEJSZE ROZMOWY", 1)
+            c = head + "DZISIEJSZE ROZMOWY (tylko ostatnie)" + tail[-max(800, max_system - len(head)):]
+        out.append({**m, "content": c})
+    return out
 
 
 # ---------------------------------------------------------------- przerywniki (nagrany głos)
@@ -280,9 +389,9 @@ def synthesize(text: str, tempo: float) -> str:
 _tts_lock = asyncio.Lock()
 
 
-async def tts(text: str) -> str:
+async def tts(text: str, tempo: float | None = None) -> str:
     async with _tts_lock:  # jeden model głosu = jedna synteza naraz
-        work = asyncio.create_task(asyncio.to_thread(synthesize, text, float(settings["tempo"])))
+        work = asyncio.create_task(asyncio.to_thread(synthesize, text, float(tempo or settings["tempo"])))
         try:
             return await asyncio.shield(work)
         except asyncio.CancelledError:
@@ -343,7 +452,7 @@ async def warm_up_llm() -> None:
 
 
 # te same opcje w rozgrzewce i w rozmowie – inaczej Ollama przeładowuje model (kilkanaście sekund)
-LLM_OPTIONS = {"num_ctx": 2048}
+LLM_OPTIONS = {"num_ctx": 3072}   # opis postaci + czas Henryka + końcówka dzisiejszych rozmów
 MAX_UTTERANCES = 12  # maksymalnie dwanaście mówionych części jednej gawędy
 
 # Do not stop at '[': the model can begin with a bracketed aside, which used
@@ -433,7 +542,7 @@ async def gemini_stream(messages: list[dict], temperature: float, max_tokens: in
 async def ollama_stream(messages: list[dict], temperature: float, max_tokens: int):
     payload = {
         "model": local_model(),
-        "prompt": chatml(messages),
+        "prompt": chatml(compact_for_local(messages)),
         "raw": True,
         "stream": True,
         "keep_alive": "60m",
@@ -541,6 +650,7 @@ async def begin_gm_action() -> None:
     gm_action_count += 1
     gm_action_epoch += 1
     gm_idle.clear()
+    await story.pause(cut=True)          # MG ma pierwszeństwo; gawęda czeka na „Wznów”
     await cancel_gm_actions()
     if twitch_current_task and not twitch_current_task.done():
         twitch_current_task.cancel()
@@ -568,6 +678,228 @@ async def wait_for_portrait_playback(start_timeout: float = 30, end_timeout: flo
         return False
     finally:
         hub.speech_started.clear()
+
+
+# ---------------------------------------------------------------- gawęda: czytanie długiego tekstu
+MOOD_NAMES = {"spokój": "idle", "spokoj": "idle", "zamyślenie": "thinking", "zamyslenie": "thinking", "radość": "happy",
+              "radosc": "happy", "gniew": "angry", "sen": "sleep"}
+STORY_BRIDGES = ["Ale wróćmy do naszej opowieści.", "Wracając do historii…", "No dobrze, gdzie to ja byłem… Ach, tak.",
+                 "Na czym skończyłem? A, już wiem.", "A teraz – dalej, bo to dopiero początek."]
+
+
+def parse_story(text: str) -> list[dict]:
+    """Tekst gawędy -> części: zdania, przerywniki {kategoria}, [pauza N], [nastrój: …]."""
+    parts: list[dict] = []
+    paragraphs = [p for p in re.split(r"\n\s*\n", text) if p.strip()]
+    if len(paragraphs) > 1:                    # akapit = dłuższy oddech
+        out: list[dict] = []
+        for i, para in enumerate(paragraphs):
+            out += parse_story(para)
+            if i < len(paragraphs) - 1:
+                out.append({"type": "pause", "s": -1})   # -1 = przerwa akapitowa wg ustawień
+        return out
+    token = re.compile(r"(\{\s*[a-z_]+\s*\}|\[\s*pauza(?:\s+[\d.,]+)?\s*\]|\[\s*nastr[oó]j\s*:\s*[^\]]+\])", re.I)
+    for chunk in token.split(text):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        low = chunk.lower()
+        if chunk.startswith("{"):
+            parts.append({"type": "filler", "cat": chunk.strip("{} ").lower()})
+        elif low.startswith("[pauza"):
+            num = re.findall(r"[\d.,]+", low)
+            parts.append({"type": "pause", "s": min(10.0, float(num[0].replace(",", "."))) if num else 1.5})
+        elif low.startswith("[nastr"):
+            name = low.split(":", 1)[1].strip(" ]")
+            parts.append({"type": "mood", "mood": MOOD_NAMES.get(name, name)})
+        else:
+            pending = ""
+            for sentence in SENTENCE_END.split(" ".join(chunk.split())):
+                pending = f"{pending} {sentence}".strip()
+                if len(pending) < 25:              # krótkie zdania łączymy, żeby nie szatkować rytmu
+                    continue
+                while len(pending) > 240:          # bardzo długie dzielimy na przecinku
+                    cut = pending.rfind(", ", 80, 240)
+                    if cut < 0:
+                        break
+                    parts.append({"type": "say", "text": pending[:cut + 1]})
+                    pending = pending[cut + 2:]
+                parts.append({"type": "say", "text": pending})
+                pending = ""
+            if pending:
+                parts.append({"type": "say", "text": pending})
+    return parts
+
+
+class Story:
+    def __init__(self) -> None:
+        self.task: asyncio.Task | None = None
+        self.parts: list[dict] = []
+        self.idx = 0
+        self.title = ""
+        self.state = "idle"                       # idle | playing | paused | twitch
+        self.manual_pause = False
+        self.want_twitch = False
+        self.cut = False                          # bieżące zdanie przerwane – przeczytaj je jeszcze raz
+        self.at_gap = asyncio.Event()
+        self.resume = asyncio.Event()
+
+    def active(self) -> bool:
+        return bool(self.task and not self.task.done())
+
+    async def broadcast(self, note: str = "") -> None:
+        cur = self.parts[self.idx]["text"] if self.active() and self.idx < len(self.parts) and self.parts[self.idx]["type"] == "say" else ""
+        await hub.send(hub.panels, {"type": "story", "state": self.state, "idx": self.idx, "total": len(self.parts),
+                                    "title": self.title, "current": cur, "note": note})
+
+    async def start(self, text: str, title: str) -> None:
+        await self.stop(archive=True)
+        first, _, rest = text.strip().partition("\n")
+        if first.lower().startswith("tytuł:"):           # tytuł z pierwszej linijki tekstu
+            title, text = title or first.split(":", 1)[1].strip(), rest
+        self.parts, self.idx, self.title = parse_story(text), 0, title or "gawęda"
+        self.manual_pause = self.want_twitch = self.cut = False
+        if not self.parts:
+            return
+        self.task = asyncio.create_task(self.run())
+
+    async def append(self, text: str, title: str) -> int:
+        """Kolejna część: gdy gawęda trwa, dopisz ją na koniec; gdy nie – zacznij."""
+        if not self.active():
+            await self.start(text, title)
+            return len(self.parts)
+        first, _, rest = text.strip().partition("\n")
+        if first.lower().startswith("tytuł:"):
+            text = rest
+        self.parts += [{"type": "pause", "s": -1}] + parse_story(text)
+        await self.broadcast("Dodano kolejną część")
+        return len(self.parts)
+
+    async def stop(self, archive: bool = True) -> None:
+        if self.active():
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
+            if archive:
+                self.archive()
+        self.state = "idle"
+        self.resume.set()
+        await self.broadcast()
+
+    def archive(self) -> None:
+        said = " ".join(p["text"] for p in self.parts[:self.idx] if p["type"] == "say")
+        if said:
+            archive_add("gawęda", f"Opowiadałeś gawędę „{self.title}”", said)
+
+    async def pause(self, cut: bool) -> None:
+        """Pauza MG: przerwij od razu (cut) i czekaj na „Wznów”."""
+        if not self.active():
+            return
+        self.manual_pause = True
+        if cut and self.state == "playing":
+            self.cut = True
+            await hub.send(hub.portraits, {"type": "stop"})
+        await self.broadcast()
+
+    async def unpause(self) -> None:
+        self.manual_pause = False
+        if not self.want_twitch:
+            self.resume.set()
+
+    async def yield_to_twitch(self) -> None:
+        """Twitch czeka na koniec bieżącego zdania i dostaje głos."""
+        if not self.active() or self.manual_pause:
+            return
+        self.want_twitch = True
+        self.resume.clear()
+        try:
+            await asyncio.wait_for(self.at_gap.wait(), timeout=60)
+        except asyncio.TimeoutError:
+            pass
+
+    async def twitch_done(self) -> None:
+        if self.want_twitch:
+            self.want_twitch = False
+            self.bridge = True
+            if not self.manual_pause:
+                self.resume.set()
+
+    async def checkpoint(self) -> None:
+        while self.manual_pause or self.want_twitch:
+            self.state = "paused" if self.manual_pause else "twitch"
+            self.resume.clear()
+            self.at_gap.set()
+            await self.broadcast("Pauza – odpowiadam widzom" if self.state == "twitch" else "Pauza")
+            if self.state == "twitch":
+                await hub.send(hub.portraits, {"type": "thinking", "value": True})
+            await self.resume.wait()
+        self.at_gap.clear()
+        if getattr(self, "bridge", False):        # po odpowiedzi dla widza: chwila oddechu i powrót do opowieści
+            self.bridge = False
+            await asyncio.sleep(1.2)
+            await self.speak(random.choice(STORY_BRIDGES))
+            await self.rest(float(settings["story_gap"]))
+        self.state = "playing"
+
+    async def speak(self, text: str, url: str | None = None, raw: bool = False) -> None:
+        hub.speech_started.clear()
+        url = url or await tts(text)
+        await hub.send(hub.portraits, {"type": "say", "url": url, "text": text, "raw": raw})
+        await wait_for_portrait_playback(start_timeout=15, end_timeout=120)
+
+    async def rest(self, seconds: float) -> None:
+        """Cisza, którą przerwie pauza MG albo komentarz z Twitcha."""
+        end = time.monotonic() + max(0.0, seconds)
+        while time.monotonic() < end and not (self.manual_pause or self.want_twitch):
+            await asyncio.sleep(0.05)
+
+    async def run(self) -> None:
+        prefetch: dict[int, asyncio.Task] = {}
+
+        def fetch(i: int) -> None:
+            if i < len(self.parts) and self.parts[i]["type"] == "say" and i not in prefetch:
+                prefetch[i] = asyncio.create_task(tts(clean_for_speech(self.parts[i]["text"]), float(settings["story_tempo"])))
+        try:
+            self.state = "playing"
+            await self.broadcast("Start")
+            while self.idx < len(self.parts):
+                await self.checkpoint()
+                if not hub.portraits:
+                    await hub.send(hub.panels, {"type": "error", "message": "Gawęda: ekran portretu nie jest podłączony."})
+                    self.manual_pause = True
+                    continue
+                part = self.parts[self.idx]
+                await self.broadcast()
+                if part["type"] == "say":
+                    fetch(self.idx)
+                    nxt = next((j for j in range(self.idx + 1, len(self.parts)) if self.parts[j]["type"] == "say"), None)
+                    if nxt is not None:
+                        fetch(nxt)                    # następne zdanie gotowe, zanim to się skończy
+                    await self.speak(part["text"], url=await prefetch.pop(self.idx))
+                    await self.rest(float(settings["story_gap"]))
+                elif part["type"] == "filler":
+                    url = pick_filler(part["cat"])
+                    filler_reset_streak()
+                    if url:
+                        await self.speak("", url=url, raw=True)
+                elif part["type"] == "pause":
+                    await self.rest(part["s"] if part["s"] >= 0 else 2 * float(settings["story_gap"]))
+                elif part["type"] == "mood":
+                    hub.mood = part["mood"]
+                    await hub.send(hub.portraits, {"type": "mood", "mood": hub.mood})
+                if self.cut:                          # MG przerwał w połowie zdania – po wznowieniu od początku zdania
+                    self.cut = False
+                    prefetch.pop(self.idx, None)
+                    continue
+                self.idx += 1
+            self.archive()
+            self.state = "idle"
+            await self.broadcast("Koniec gawędy")
+        finally:
+            for t in prefetch.values():
+                t.cancel()
+
+
+story = Story()
 
 
 async def twitch_stage(stage: str, detail: str = "") -> None:
@@ -602,6 +934,7 @@ async def twitch_speech_worker() -> None:
         twitch_status["queued"] = twitch_pending_count()
         await hub.status()
         current_reply = None
+        in_story = False
         turn_epoch = gm_action_epoch
         try:
             # A chat message waits while the GM is speaking or composing a line.
@@ -630,12 +963,22 @@ async def twitch_speech_worker() -> None:
             if not twitch_enabled:
                 continue
             turn_epoch = gm_action_epoch
+            in_story = story.active() and not story.manual_pause
+            if in_story:
+                await twitch_stage("story_pause", "Gawęda: kończę zdanie i odpowiadam widzom")
+                await story.yield_to_twitch()
+                prompt = (f"(Przerywasz na chwilę swoją gawędę „{story.title}”, żeby odpowiedzieć widzom. "
+                          "Odpowiedz krótko, 1–2 zdaniami; do opowieści wrócisz zaraz potem.)\n" + prompt)
             current_reply = asyncio.create_task(run_improv(
                 None, kind, prompt, False))
             twitch_current_task = current_reply
-            produced = await current_reply
-            if produced and hub.portraits:
-                await wait_for_portrait_playback()
+            try:
+                produced = await current_reply
+                if produced and hub.portraits:
+                    await wait_for_portrait_playback()
+            finally:
+                if in_story:
+                    await story.twitch_done()
             if twitch_enabled and gm_action_epoch != turn_epoch:
                 deferred_twitch_batches.appendleft(batch)
                 twitch_status["stage"] = "waiting_gm"
@@ -916,6 +1259,8 @@ async def _run_improv(ws: WebSocket | None, kind: str, text: str, review: bool) 
                 await hub.send([ws], {"type": "error", "message": "Model nie przygotował tekstu do wypowiedzenia. Spróbuj ponownie."})
             return False
         improv.history += [{"role": "user", "content": user_msg}, {"role": "assistant", "content": reply}]
+        if not review:
+            archive_add(kind, user_msg, reply)
         if ws is None:
             twitch_status["responses"] += 1
             twitch_status["last_response"] = reply[:120]
@@ -1295,6 +1640,7 @@ async def handle_say(ws: WebSocket, text: str, mood: str | None) -> bool:
     await hub.send(hub.panels, {"type": "said", "text": text, "ms": int((time.perf_counter() - t0) * 1000)})
     # tekst z suflera też trafia do pamięci postaci, żeby improwizacja wiedziała, co już padło
     improv.history.append({"role": "assistant", "content": text})
+    archive_add("sufler", "", text)
     return True
 
 
@@ -1344,6 +1690,20 @@ async def ws_endpoint(ws: WebSocket):
                     run_gm_improv(ws, msg.get("kind", "direct"), msg.get("text", ""), bool(msg.get("review"))))
                 gm_action_tasks.add(improv.task)
                 improv.task.add_done_callback(gm_action_tasks.discard)
+            elif kind == "story_start":
+                await story.start(str(msg.get("text", "")), str(msg.get("title", "")).strip())
+                if not story.parts:
+                    await hub.send([ws], {"type": "error", "message": "Gawęda jest pusta."})
+            elif kind == "story_append":
+                n = await story.append(str(msg.get("text", "")), str(msg.get("title", "")).strip())
+                await hub.send([ws], {"type": "story_appended", "total": n})
+            elif kind == "story_pause":
+                await story.pause(cut=bool(msg.get("now")))
+            elif kind == "story_resume":
+                await story.unpause()
+            elif kind == "story_stop":
+                await story.stop()
+                await hub.send(hub.portraits, {"type": "stop"})
             elif kind == "filler":
                 url = pick_filler(str(msg.get("cat", "")))
                 filler_reset_streak()
@@ -1359,6 +1719,7 @@ async def ws_endpoint(ws: WebSocket):
                 await hub.send(hub.portraits, {"type": "mood", "mood": hub.mood})
                 await hub.status()
             elif kind == "stop":
+                await story.stop()
                 improv.cancel()
                 await cancel_gm_actions()
                 if twitch_current_task and not twitch_current_task.done():

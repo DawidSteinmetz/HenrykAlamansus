@@ -26,23 +26,59 @@ uniform vec2 uBlink, uHeadOff;
 uniform vec3 uTint;
 uniform vec3 uBody;             // całe ciało: przesunięcie x, y, obrót (wiercenie)
 uniform float uBrowD;           // różnica brwi: jedna wyżej, druga niżej
+uniform vec2 uEyeTilt, uEyeScale; // powieki: obrót [rad] i skala dla oka lewego/prawego (na ekranie)
+uniform float uMouthTilt;         // obrót ust [rad]: dodatni = prawy kącik wyżej
+uniform vec4 uLidL, uLidR;        // kształt powieki: przesunięcie środka x, y, półszerokość, półwysokość (0 = z oka)
 
-vec2 blink(vec2 P, vec4 E, float b, inout float lash){
+// Powieka jako osobna warstwa: kolor i faktura skóry spod oka, krawędź zsuwa się po łuku oka.
+// Obraz twarzy się nie odkształca, więc brwi i okulary zostają na miejscu.
+// Zwraca rgb = kolor powieki, a = krycie.
+vec4 lid(vec2 Pw, vec4 E, float b, float tilt, float scale, vec4 box){
+  if (b < 0.001) return vec4(0.0);
+  E.zw *= scale;
+  // kształt powieki dopasowany do szpary oka (źrenica nie musi być na środku, gdy postać patrzy w bok)
+  if (box.z > 0.0) { E.xy += box.xy; E.zw = box.zw; }
+  // układ oka obrócony o tilt (dodatni: zewnętrzny kącik po lewej niżej) – liczymy w nim kształt powieki
+  float c = cos(tilt), s = sin(tilt);
+  vec2 d = Pw - E.xy;
+  vec2 P = E.xy + vec2(c*d.x - s*d.y, s*d.x + c*d.y);
   float dx = (P.x - E.x) / E.z;
-  if (abs(dx) > 1.2 || b < 0.001) return P;
+  if (abs(dx) > 1.05) return vec4(0.0);
   float prof = sqrt(max(0.0, 1.0 - dx*dx));
-  float hm = 1.0 - smoothstep(0.8, 1.15, abs(dx));
-  float top = E.y - E.w*prof - 1.0;
-  float bot = E.y + E.w*prof*0.75;
-  float e = mix(top, bot, b);
-  float lidTop = top - E.w*0.95;   // wąski pas skóry powieki – szerszy wciągał w oko oprawkę okularów
-  if (P.y > lidTop && P.y < e) {
-    float k = (P.y - lidTop) / max(e - lidTop, 0.001);
-    P.y = mix(P.y, mix(lidTop, top, k), hm);
+  float top = E.y - E.w*prof*1.05 - 1.5;            // górny łuk oka (fałd powieki)
+  float bot = E.y + E.w*prof*0.8 + 1.0 + 2.0*scale; // dolny łuk z zapasem – zamknięta powieka zachodzi na dolną
+  float e = mix(top, bot, b);                       // aktualna krawędź powieki
+  float hm = 1.0 - smoothstep(0.88, 1.05, abs(dx));   // kąciki też przykryte
+  float cover = smoothstep(top - 2.0, top, P.y) * (1.0 - smoothstep(e - 0.8, e + 0.8, P.y)) * hm;
+  if (cover <= 0.0) return vec4(0.0);
+  // kolor skóry uśredniony z 12 próbek: dwa pasy nad okiem i dwa pod okiem, po trzy w poziomie.
+  // Równy odcień zamiast pasów; kształt powieki dają wypukłość, fałd i rzęsy poniżej.
+  vec2 ax = vec2(c, -s), ay = vec2(s, c);        // z układu oka z powrotem do obrazu
+  vec3 skin = vec3(0.0);
+  for (int i = -1; i <= 1; i++) {
+    for (int j = 0; j < 4; j++) {
+      float yy = j == 0 ? top - 3.0 : j == 1 ? top - 6.0 : j == 2 ? bot + 4.0 : bot + 8.0;
+      vec2 q = E.xy + (P.x + float(i) * 5.0 - E.x) * ax + (yy - E.y) * ay;
+      skin += texture2D(uTex, clamp(q / uImg, 0.0, 1.0)).rgb;
+    }
   }
-  lash = max(lash, (1.0 - smoothstep(0.0, 2.2, abs(P.y - e))) * b * hm * prof);
-  return P;
+  skin /= 12.0;
+  // faktura skóry z policzka pod okiem (trochę niżej, żeby ominąć odblask szkła), wymieszana z uśrednionym odcieniem
+  float cy = bot + 6.0 + (P.y - top) * 0.5;
+  vec3 tex = vec3(0.0);
+  for (int i = -1; i <= 1; i++) {
+    vec2 q = E.xy + (P.x + float(i) * 1.5 - E.x) * ax + (cy - E.y) * ay;
+    tex += texture2D(uTex, clamp(q / uImg, 0.0, 1.0)).rgb;
+  }
+  skin = mix(tex / 3.0, skin, 0.4) * 1.06;
+  float k = clamp((P.y - top) / max(e - top, 1.0), 0.0, 1.0);
+  skin *= 0.86 + 0.14 * sin(k * 3.1416);            // wypukłość powieki: jaśniej pośrodku
+  skin *= 1.0 - 0.12 * (1.0 - smoothstep(0.0, 0.25, k));   // cień fałdu u góry
+  float lashes = 1.0 - smoothstep(0.0, 1.8, e - P.y);      // ciemna linia rzęs na krawędzi
+  skin = mix(skin, skin * 0.35, lashes * smoothstep(0.05, 0.3, b));
+  return vec4(skin, cover);
 }
+
 
 vec2 brow(vec2 P, vec4 E, float amt, float towardNose){
   vec2 c = vec2(E.x, E.y - E.w*2.7);
@@ -82,11 +118,14 @@ void main(){
   P = brow(P, uEyeR, uBrow - uBrowD, sign(nx - uEyeR.x));
 
   // powieki
-  float lash = 0.0;
-  P = blink(P, uEyeL, uBlink.x, lash);
-  P = blink(P, uEyeR, uBlink.y, lash);
+  vec4 lidL = lid(P, uEyeL, uBlink.x, uEyeTilt.x, uEyeScale.x, uLidL);
+  vec4 lidR = lid(P, uEyeR, uBlink.y, uEyeTilt.y, uEyeScale.y, uLidR);
 
-  // usta i żuchwa
+  // usta i żuchwa – w układzie obróconym prostopadle do osi twarzy (czoło–nos–broda)
+  float mc = cos(uMouthTilt), ms = sin(uMouthTilt);
+  vec2 mAx = vec2(mc, -ms), mAy = vec2(ms, mc);
+  vec2 md = P - uMouth.xy;
+  P = uMouth.xy + vec2(dot(md, mAx), dot(md, mAy));
   vec2 Pm = P;
   float w = uMouth.z * uWidth;
   float dx = P.x - uMouth.x;
@@ -106,6 +145,7 @@ void main(){
     P.y += up * smoothstep(uMouth.w, uMouth.y, P.y);
   }
 
+  P = uMouth.xy + (P.x - uMouth.x) * mAx + (P.y - uMouth.y) * mAy;   // z układu ust z powrotem do obrazu
   vec3 col = texture2D(uTex, clamp(P / uImg, 0.0, 1.0)).rgb;
 
   // wnętrze ust
@@ -140,7 +180,8 @@ void main(){
   float rim = (1.0 - smoothstep(0.0, 2.5, Pm.y - bot)) * step(bot, Pm.y)
             + (1.0 - smoothstep(0.0, 2.0, top - Pm.y)) * step(Pm.y, top);
   col *= 1.0 - 0.25 * rim * lipOn;
-  col *= 1.0 - 0.55 * lash;
+  col = mix(col, lidL.rgb, lidL.a);
+  col = mix(col, lidR.rgb, lidR.a);
 
   // światło, nastrój, winieta
   col *= uLight * uTint;
@@ -170,7 +211,7 @@ gl.enableVertexAttribArray(loc);
 gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
 const U = {};
 for (const n of ['uTex','uRes','uImg','uEyeL','uEyeR','uMouth','uChinY','uHead','uPivot','uJaw','uWidth','uRound','uBrow',
-                 'uHeadRot','uBreath','uLight','uVig','uBlink','uHeadOff','uTint','uBody','uBrowD'])
+                 'uHeadRot','uBreath','uLight','uVig','uBlink','uHeadOff','uTint','uBody','uBrowD','uEyeTilt','uEyeScale','uMouthTilt','uLidL','uLidR'])
   U[n] = gl.getUniformLocation(prog, n);
 
 const tex = gl.createTexture();
@@ -196,11 +237,17 @@ async function loadLandmarks() {
 function derived() {
   const [lx, ly] = LM.eyeL, [rx, ry] = LM.eyeR;
   const mcx = (LM.mouthL[0] + LM.mouthR[0]) / 2, mcy = (LM.mouthL[1] + LM.mouthR[1]) / 2;
-  const mw = Math.abs(LM.mouthR[0] - LM.mouthL[0]) / 2;
+  const mw = Math.hypot(LM.mouthR[0] - LM.mouthL[0], LM.mouthR[1] - LM.mouthL[1]) / 2;   // usta mogą być pochylone
   const eyeDist = Math.hypot(rx - lx, ry - ly);
   const hcx = (lx + rx) / 2, hcy = (LM.headTop[1] + LM.chin[1]) / 2;
   const hry = (LM.chin[1] - LM.headTop[1]) / 2 * 1.1, hrx = eyeDist * 1.45;
-  return { mcx, mcy, mw, hcx, hcy, hrx, hry, pivot: [hcx, LM.chin[1] + (LM.chin[1] - hcy) * 0.25] };
+  // oś twarzy: prosta dopasowana (najmniejsze kwadraty, x od y) do środka czoła, czubka nosa i końca brody;
+  // usta leżą prostopadle do niej
+  const pts = [LM.forehead || [(LM.headTop[0] + hcx) / 2, (LM.headTop[1] + (ly + ry) / 2) / 2], LM.nose, LM.chin];
+  const my = pts.reduce((a, p) => a + p[1], 0) / 3, mx = pts.reduce((a, p) => a + p[0], 0) / 3;
+  const slope = pts.reduce((a, p) => a + (p[0] - mx) * (p[1] - my), 0) / pts.reduce((a, p) => a + (p[1] - my) ** 2, 0);
+  const faceTilt = Math.atan(slope);              // >0: dół twarzy przesunięty w prawo → prawy kącik ust wyżej
+  return { mcx, mcy, mw, hcx, hcy, hrx, hry, faceTilt, pivot: [hcx, LM.chin[1] + (LM.chin[1] - hcy) * 0.25] };
 }
 
 // ------------------------------------------------------------------ stan animacji
@@ -214,7 +261,7 @@ const MOODS = {
 let mood = 'idle';
 const cur = { ...MOODS.idle, tint: [...MOODS.idle.tint] };
 let settings = { pitch: .88, reverb: .18, volume: 1, mouth: 1 };
-let blinkT = -1, nextBlink = 2, doubleBlink = false;
+let blinkT = -1, nextBlink = 2, doubleBlink = false, blinkClosedFrames = 0;
 let env = 0, width = 1, round = 0, voicePeak = 0.12, speaking = false, testMouth = false, breathPhase = 0;
 
 function lerp(a, b, k) { return a + (b - a) * k; }
@@ -603,9 +650,13 @@ function frame(now) {
   nextBlink -= dt;
   if (nextBlink <= 0 && blinkT < 0) { blinkT = 0; doubleBlink = Math.random() < 0.18; nextBlink = 2.2 + Math.random() * 4.5; }
   if (blinkT >= 0) {
-    blinkT += dt;
-    // zamykanie 0,12 s, pełne zamknięcie 0,07 s, otwieranie 0,2 s – przy 30 kl./s powieka na pewno dochodzi do końca
+    // zamykanie 0,12 s, pełne zamknięcie 0,07 s, otwieranie 0,2 s
     const CLOSE = 0.12, HOLD = 0.07, d = CLOSE + HOLD + 0.2;
+    if (blinkT === 0) blinkClosedFrames = 0;
+    blinkT += dt;
+    // Powieka nie może ruszyć w górę, dopóki nie zostaną narysowane co najmniej 2 klatki z okiem całkiem
+    // zamkniętym – nawet gdy komputer jest obciążony (OBS) i klatki są rzadkie, mrugnięcie zawsze się domyka.
+    if (blinkT >= CLOSE && blinkClosedFrames < 2) { blinkT = Math.min(blinkT, CLOSE + HOLD * 0.5); blinkClosedFrames++; }
     blinkAnim = blinkT < CLOSE ? ease(blinkT / CLOSE)
               : blinkT < CLOSE + HOLD ? 1
               : Math.max(0, 1 - ease((blinkT - CLOSE - HOLD) / (d - CLOSE - HOLD)));
@@ -643,8 +694,14 @@ function frame(now) {
   gl.uniform1f(U.uWidth, width);
   gl.uniform1f(U.uRound, Math.max(round, snoreEnv * 0.6));
   gl.uniform3f(U.uBody, Z.bx + Z.bx2 + I.bx, Z.by + I.by, Z.br + I.br);
-  gl.uniform1f(U.uBrow, cur.brow + I.brow);
+  gl.uniform1f(U.uBrow, cur.brow + I.brow + b * 0.6);   // przy mrugnięciu brwi lekko opadają
   gl.uniform1f(U.uBrowD, I.browD);
+  const deg = Math.PI / 180;
+  gl.uniform2f(U.uEyeTilt, (LM.eyeLTilt ?? 0) * deg, (LM.eyeRTilt ?? 0) * deg);
+  gl.uniform2f(U.uEyeScale, LM.eyeLScale ?? 1, LM.eyeRScale ?? 1);
+  gl.uniform1f(U.uMouthTilt, D.faceTilt + (LM.mouthTilt ?? 0) * deg);
+  gl.uniform4fv(U.uLidL, LM.lidL || [0, 0, 0, 0]);
+  gl.uniform4fv(U.uLidR, LM.lidR || [0, 0, 0, 0]);
   gl.uniform1f(U.uHeadRot, rot);
   gl.uniform1f(U.uBreath, breath);
   gl.uniform1f(U.uLight, cur.light * flicker);
@@ -692,7 +749,7 @@ window.addEventListener('mousemove', () => {
 });
 
 // ------------------------------------------------------------------ kalibracja
-const HANDLES = [['eyeL', 'oko lewe'], ['eyeR', 'oko prawe'], ['nose', 'czubek nosa'], ['mouthL', 'kącik ust'],
+const HANDLES = [['forehead', 'środek czoła'], ['eyeL', 'oko lewe'], ['eyeR', 'oko prawe'], ['nose', 'czubek nosa'], ['mouthL', 'kącik ust'],
                  ['mouthR', 'kącik ust'], ['chin', 'koniec brody'], ['headTop', 'czubek głowy']];
 const handleEls = {};
 function imgToScreen([x, y]) {
@@ -730,12 +787,31 @@ function buildCalib() {
     koniec brody i czubek głowy.
     <label>Szerokość oka: <b id="ewv"></b><input id="ew" type="range" min="8" max="80"></label>
     <label>Wysokość oka: <b id="ehv"></b><input id="eh" type="range" min="4" max="40"></label>
+    <label>Lewa powieka – rozmiar: <b id="lscv"></b><input id="lsc" type="range" min="0.7" max="1.6" step="0.01"></label>
+    <label>Lewa powieka – obrót [°]: <b id="ltlv"></b><input id="ltl" type="range" min="-20" max="20" step="0.5"></label>
+    <label>Prawa powieka – rozmiar: <b id="rscv"></b><input id="rsc" type="range" min="0.7" max="1.6" step="0.01"></label>
+    <label>Prawa powieka – obrót [°]: <b id="rtlv"></b><input id="rtl" type="range" min="-20" max="20" step="0.5"></label>
+    <label>Usta – korekta obrotu [°]: <b id="mtlv"></b><input id="mtl" type="range" min="-15" max="15" step="0.5"></label>
+    <div id="axis" style="font-size:12px;opacity:.75"></div>
     <button id="tb">Mrugnij</button><button id="tm">Test ust</button>
     <button id="tz">Zaśnij/obudź</button><button id="ts">Zapisz</button><div id="msg"></div>`;
   document.body.appendChild(box);
   const ew = box.querySelector('#ew'), eh = box.querySelector('#eh');
   const sync = () => { box.querySelector('#ewv').textContent = LM.eyeW; box.querySelector('#ehv').textContent = LM.eyeH; };
   ew.value = LM.eyeW; eh.value = LM.eyeH; sync();
+  // powieki: lewa/prawa na ekranie; podczas przesuwania suwaka oko zostaje zamknięte, żeby było widać efekt
+  for (const [id, key, def] of [['lsc', 'eyeLScale', 1], ['ltl', 'eyeLTilt', 0], ['rsc', 'eyeRScale', 1], ['rtl', 'eyeRTilt', 0]]) {
+    const el = box.querySelector('#' + id), out = box.querySelector('#' + id + 'v');
+    el.value = LM[key] ?? def; out.textContent = el.value;
+    el.oninput = () => { LM[key] = +el.value; out.textContent = el.value; MOODS.idle.blink = 1; };
+    el.onchange = () => { MOODS.idle.blink = 0; };
+  }
+  // usta: obrót wynika z osi twarzy, suwak to tylko korekta; podczas przesuwania usta się otwierają
+  const mtl = box.querySelector('#mtl'), mtlv = box.querySelector('#mtlv');
+  const axisInfo = () => { box.querySelector('#axis').textContent = `Oś twarzy daje ${(derived().faceTilt * 180 / Math.PI).toFixed(1)}°, razem ${(derived().faceTilt * 180 / Math.PI + (LM.mouthTilt ?? 0)).toFixed(1)}°`; };
+  mtl.value = LM.mouthTilt ?? 0; mtlv.textContent = mtl.value; axisInfo();
+  mtl.oninput = () => { LM.mouthTilt = +mtl.value; mtlv.textContent = mtl.value; testMouth = true; axisInfo(); };
+  mtl.onchange = () => { testMouth = false; };
   ew.oninput = () => { LM.eyeW = +ew.value; sync(); };
   eh.oninput = () => { LM.eyeH = +eh.value; sync(); };
   box.querySelector('#tb').onclick = () => { blinkT = 0; };

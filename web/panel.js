@@ -44,6 +44,11 @@ function connect() {
         if (m.review) { text.value = m.text; setMode('sufler'); note('Popraw tekst, jeśli trzeba, i naciśnij Powiedz.'); }
         else note(`Gotowe (${(m.ms / 1000).toFixed(1)} s)`);
       }
+    } else if (m.type === 'story') {
+      showStory(m);
+    } else if (m.type === 'story_appended') {
+      $('#story').value = ''; localStorageSet('story', '');
+      note(`Dodano do gawędy – w kolejce jest teraz ${m.total} fragmentów. Możesz wkleić następną część.`);
     } else if (m.type === 'error') {
       note(m.message, true);
     }
@@ -77,6 +82,7 @@ function setMode(m) {
   mode = m; localStorageSet('mode', m);
   document.body.classList.toggle('mode-sufler', m === 'sufler');
   document.body.classList.toggle('mode-improv', m === 'improv');
+  document.body.classList.toggle('mode-gaweda', m === 'gaweda');
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
   text.placeholder = m === 'sufler'
     ? 'Co ma powiedzieć obraz? (Ctrl+Enter = powiedz)'
@@ -209,7 +215,7 @@ $('#tw-connect').onclick = async () => {
 $('#tw-disconnect').onclick = () => { send({ type: 'twitch_stop' }); note('Rozłączam Twitcha…'); };
 
 // ---- ustawienia
-const KEYS = ['pitch', 'tempo', 'reverb', 'volume', 'mouth', 'fire', 'snore', 'temperature'];
+const KEYS = ['pitch', 'tempo', 'reverb', 'volume', 'mouth', 'fire', 'snore', 'temperature', 'story_tempo', 'story_gap'];
 let dragging = false;
 function fillSettings(s) {
   if (!s || dragging) return;
@@ -254,6 +260,31 @@ $('#gem-save').onclick = async () => {
   note(r.message, !r.ok);
   loadModels();
 };
+
+// ---- gawęda
+try { $('#story').value = localStorageGet('story') || ''; $('#story-title').value = localStorageGet('storyTitle') || ''; } catch { /* brak */ }
+$('#story').addEventListener('input', () => localStorageSet('story', $('#story').value));
+$('#story-title').addEventListener('input', () => localStorageSet('storyTitle', $('#story-title').value));
+$('#story-start').onclick = () => {
+  const text = $('#story').value.trim();
+  if (!text) { note('Wklej najpierw tekst gawędy.', true); return; }
+  send({ type: 'story_start', text, title: $('#story-title').value.trim() });
+};
+$('#story-append').onclick = () => {
+  const text = $('#story').value.trim();
+  if (!text) { note('Wklej kolejną część gawędy.', true); return; }
+  send({ type: 'story_append', text, title: $('#story-title').value.trim() });
+};
+$('#story-pause').onclick =() => send({ type: 'story_pause', now: true });
+$('#story-resume').onclick = () => send({ type: 'story_resume' });
+$('#story-stop').onclick = () => send({ type: 'story_stop' });
+const STORY_STATE = { idle: 'nie trwa', playing: 'opowiada', paused: 'pauza – kliknij „Wznów”', twitch: 'pauza – odpowiada widzom' };
+function showStory(m) {
+  const pct = m.total ? Math.round(100 * m.idx / m.total) : 0;
+  $('#story-state').innerHTML = `Gawęda <b>${STORY_STATE[m.state] || m.state}</b>` +
+    (m.total ? ` · ${m.idx}/${m.total} (${pct}%)` : '') + (m.note ? ` · ${m.note}` : '') +
+    (m.current ? `<br><i>„${m.current.replace(/</g, '&lt;')}”</i>` : '');
+}
 
 async function loadFillers() {
   try {

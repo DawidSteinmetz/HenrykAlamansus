@@ -30,6 +30,13 @@
   .tabs button { border: 0; border-radius: 0; min-height: 40px; background: transparent; color: var(--mute); }
   .tabs button.on { background: var(--card); color: var(--gold); font-weight: 600; }
   body.mode-sufler .improv-only, body.mode-improv .sufler-only { display: none !important; }
+  body.mode-gaweda #text, body.mode-gaweda .sufler-only, body.mode-gaweda .improv-only,
+  body:not(.mode-gaweda) .gaweda-only { display: none !important; }
+  .tabs { grid-template-columns: 1fr 1fr 1fr !important; }
+  #story { width: 100%; min-height: 260px; resize: vertical; background: var(--card); color: var(--ink); border: 1px solid var(--line);
+           border-radius: 10px; padding: 10px 12px; font: inherit; font-size: 16px; margin-top: 8px; }
+  #story-title { width: 100%; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: inherit; }
+  #story-state b { color: var(--gold); }
   .opts { justify-content: space-between; align-items: center; font-size: 14px; color: var(--mute); }
   label.chk { display: flex; align-items: center; gap: 6px; margin: 0; grid-template-columns: none; }
   label.chk input { width: 20px; height: 20px; accent-color: var(--gold); }
@@ -75,6 +82,25 @@
 <div class="tabs" id="tabs">
   <button data-mode="sufler" class="on">Sufler</button>
   <button data-mode="improv">Improwizacja</button>
+  <button data-mode="gaweda">📜 Gawęda</button>
+</div>
+
+<div class="gaweda-only">
+  <input id="story-title" placeholder="Tytuł gawędy (dla pamięci Henryka i archiwum)">
+  <textarea id="story" placeholder="Wklej tekst gawędy. Znaczniki: {namysl} – Twój nagrany przerywnik, [pauza 2] – cisza w sekundach, [nastrój: zamyślenie] – mina (spokój, zamyślenie, radość, gniew, sen)."></textarea>
+  <div class="row">
+    <button id="story-start" class="primary">▶ Opowiadaj</button>
+    <button id="story-append" title="Dopisz tekst z pola na koniec trwającej gawędy (np. Część 2)">➕ Dodaj do kolejki</button>
+    <button id="story-pause">⏸ Pauza</button>
+    <button id="story-resume">⏵ Wznów</button>
+    <button id="story-stop" class="stop">■ Stop</button>
+  </div>
+  <label>Tempo gawędy <input type="range" id="story_tempo" min="1" max="1.9" step="0.05"><span></span></label>
+  <label>Oddech [s] <input type="range" id="story_gap" min="0" max="1.5" step="0.05"><span></span></label>
+  <p class="hint">Tempo: więcej = wolniej. Oddech: cisza między zdaniami; między akapitami jest dwa razy dłuższa.
+    Długą gawędę wklejaj w częściach: pierwszą przez „Opowiadaj”, kolejne w trakcie przez „Dodaj do kolejki”.</p>
+  <div id="story-state" class="hint">Gdy widz napisze na Twitchu, Henryk dokończy zdanie, odpowie mu krótko i wróci do opowieści.
+    Polecenie MG (Sufler, Reżyseria) przerywa gawędę od razu – potem kliknij „Wznów”.</div>
 </div>
 
 <textarea id="text" placeholder="Co ma powiedzieć obraz? (Ctrl+Enter = powiedz)"></textarea>

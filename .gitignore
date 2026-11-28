@@ -18,3 +18,5 @@ web/assets/dzwieki/**/*.m4a
 web/assets/dzwieki/**/*.flac
 web/assets/dzwieki/**/*.webm
 web/assets/dzwieki/przerywniki_oryginaly/
+# prywatne rozmowy (także nicki widzów z Twitcha)
+archiwum/

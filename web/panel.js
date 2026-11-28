@@ -21,9 +21,20 @@ function connect() {
     const m = JSON.parse(ev.data);
     if (m.type === 'status') {
       st.className = m.speaking ? 'talk' : (m.portraits ? 'ok' : '');
-      st.querySelector('span').textContent = m.speaking ? 'mówi…' : (m.portraits ? `ekranów: ${m.portraits}` : 'brak ekranu portretu');
+      st.querySelector('span').textContent = m.speaking ? 'mówi…' : (m.portraits
+        ? `ekranów: ${m.portraits}${m.audio_ready ? '' : ' · kliknij portret, aby włączyć dźwięk'}`
+        : 'brak ekranu portretu');
       document.querySelectorAll('#moods button').forEach(b => b.classList.toggle('on', b.dataset.m === m.mood));
       $('#mem').textContent = m.memory ?? 0;
+      if (m.twitch) {
+        $('#tw-status').textContent = `${m.twitch.message || 'Niepołączono'} · etap: ${m.twitch.stage || 'idle'}${m.twitch.queued ? ` · kolejka: ${m.twitch.queued}` : ''}${m.twitch.dropped ? ` · pominięte: ${m.twitch.dropped}` : ''}`;
+        $('#tw-connect').textContent = m.twitch.connected ? 'Połączono' : 'Zapisz i połącz';
+        $('#tw-activity').textContent = `Odebrane: ${m.twitch.received || 0} · Odpowiedzi: ${m.twitch.responses || 0}`;
+        $('#tw-last').textContent = [m.twitch.last_chat && `Ostatni czat: ${m.twitch.last_chat}`,
+          m.twitch.last_event && `Etap: ${m.twitch.last_event}`,
+          m.twitch.last_response && `Ostatnia odpowiedź: ${m.twitch.last_response}`,
+          m.twitch.last_error && `Błąd: ${m.twitch.last_error}`].filter(Boolean).join(' · ');
+      }
       fillSettings(m.settings);
     } else if (m.type === 'said') {
       note(`Mówi (start po ${m.ms} ms)`);
@@ -45,10 +56,11 @@ function remember(t) {
 }
 function say(t) {
   t = (t || '').trim();
-  if (!t) return;
-  if (!send({ type: 'say', text: t })) return;
+  if (!t) { note('Wpisz tekst albo wybierz gotową kwestię.', true); return false; }
+  if (!send({ type: 'say', text: t })) return false;
   note('Generuję głos…');
   remember(t);
+  return true;
 }
 function improvise(kind) {
   const t = text.value.trim();
@@ -73,7 +85,7 @@ function setMode(m) {
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => setMode(b.dataset.mode));
 setMode(mode);
 
-$('#say').onclick = () => { say(text.value); text.value = ''; text.focus(); };
+$('#say').onclick = () => { if (say(text.value)) { text.value = ''; text.focus(); } };
 $('#direct').onclick = () => improvise('direct');
 $('#player').onclick = () => improvise('player');
 $('#forget').onclick = () => { send({ type: 'forget' }); note('Postać zapomniała dotychczasową rozmowę.'); };
@@ -84,9 +96,18 @@ text.addEventListener('keydown', (e) => {
 document.querySelectorAll('#moods button').forEach(b => b.onclick = () => send({ type: 'mood', mood: b.dataset.m }));
 
 // ---- gotowe kwestie
-async function loadPhrases() { phrases = await (await fetch('/api/kwestie')).json(); renderPhrases(); }
+async function loadPhrases() {
+  try {
+    const r = await fetch('/api/kwestie');
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const data = await r.json();
+    phrases = Array.isArray(data) ? data.filter(p => typeof p === 'string') : [];
+    renderPhrases();
+  } catch (e) { note(`Nie udało się wczytać gotowych kwestii: ${e.message}`, true); }
+}
 async function savePhrases() {
-  await fetch('/api/kwestie', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(phrases) });
+  const r = await fetch('/api/kwestie', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(phrases) });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
 }
 function itemRow(t, onX, xLabel) {
   const row = document.createElement('div'); row.className = 'item';
@@ -106,31 +127,89 @@ function renderHistory() {
 }
 $('#save').onclick = () => {
   const t = text.value.trim();
-  if (!t || phrases.includes(t)) return;
-  phrases.push(t); renderPhrases(); savePhrases(); note('Zapisano w gotowych kwestiach.');
+  if (!t) { note('Najpierw wpisz kwestię, którą chcesz zapisać.', true); return; }
+  if (phrases.includes(t)) { note('Ta kwestia jest już na liście.'); return; }
+  phrases.push(t); renderPhrases();
+  savePhrases().then(() => note('Zapisano gotową kwestię. Kliknij ją na liście, aby portret ją wypowiedział.'))
+    .catch(e => { note(`Nie udało się zapisać kwestii: ${e.message}`, true); loadPhrases(); });
 };
 
 // ---- postać
 async function loadCharacter() {
   const c = await (await fetch('/api/postac')).json();
-  $('#char-name').value = c.imie; $('#char-desc').value = c.opis; $('#char-know').value = c.wiedza || '';
+  $('#char-name').value = c.imie; $('#char-desc').value = c.opis;
+  $('#char-behavior').value = c.zachowanie || '';
   knowLen();
 }
 function knowLen() {
-  const n = $('#char-know').value.length + $('#char-desc').value.length;
-  $('#know-len').textContent = `${n} znaków opisu` + (n > 5000 ? ' – dużo, odpowiedzi mogą zwolnić' : '');
+  const n = $('#char-desc').value.length + $('#char-behavior').value.length;
+  $('#know-len').textContent = `${n} znaków opisu i instrukcji postaci`;
 }
-$('#char-know').addEventListener('input', knowLen);
 $('#char-desc').addEventListener('input', knowLen);
+$('#char-behavior').addEventListener('input', knowLen);
 $('#char-save').onclick = async () => {
-  const r = await fetch('/api/postac', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ imie: $('#char-name').value.trim(), opis: $('#char-desc').value.trim(),
-                           wiedza: $('#char-know').value.trim() }) });
-  note(r.ok ? 'Zapisano postać.' : 'Błąd zapisu postaci.', !r.ok);
+  try {
+    const r = await fetch('/api/postac', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imie: $('#char-name').value.trim(), opis: $('#char-desc').value.trim(),
+                             zachowanie: $('#char-behavior').value.trim() }) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    note('Zapisano postać i jej sposób zachowania.');
+  } catch (e) { note(`Nie udało się zapisać postaci: ${e.message}`, true); }
 };
 
+async function loadKnowledgeBase() {
+  try {
+    const r = await fetch('/api/baza-wiedzy');
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const data = await r.json();
+    const root = $('#knowledge-categories'); root.replaceChildren();
+    for (const category of data.categories || []) {
+      const card = document.createElement('section'); card.className = 'knowledge-card';
+      const title = document.createElement('h3'); title.textContent = category.title;
+      const about = document.createElement('p'); about.className = 'hint'; about.textContent = category.about;
+      const area = document.createElement('textarea'); area.dataset.knowledgeId = category.id;
+      area.placeholder = 'Dodaj krótkie fakty, wspomnienia, nazwy i szczegóły…'; area.value = category.content || '';
+      card.append(title, about, area); root.appendChild(card);
+    }
+  } catch (e) { note(`Nie udało się wczytać bazy wiedzy: ${e.message}`, true); }
+}
+$('#knowledge-save').onclick = async () => {
+  const categories = Object.fromEntries([...document.querySelectorAll('[data-knowledge-id]')]
+    .map(area => [area.dataset.knowledgeId, area.value.trim()]));
+  try {
+    const r = await fetch('/api/baza-wiedzy', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ categories }) });
+    const result = await r.json();
+    if (!r.ok || !result.ok) throw new Error(result.message || `HTTP ${r.status}`);
+    note(`Zapisano ${result.categories} kategorii gawędziarza.`);
+  } catch (e) { note(`Nie udało się zapisać bazy wiedzy: ${e.message}`, true); }
+};
+
+// ---- Twitch IRC: sekret pobieramy wyłącznie z formularza i nie odsyłamy go do przeglądarki
+async function loadTwitchConfig() {
+  const c = await (await fetch('/api/twitch')).json();
+  $('#tw-channel').value = c.channel || '';
+  $('#tw-user').value = c.username || '';
+  $('#tw-token-state').textContent = c.token_set ? 'Token zapisany lokalnie.' : 'Token nie jest ustawiony.';
+}
+$('#tw-connect').onclick = async () => {
+  const b = $('#tw-connect'); b.disabled = true;
+  try {
+    const r = await fetch('/api/twitch', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channel: $('#tw-channel').value, username: $('#tw-user').value, token: $('#tw-token').value }) });
+    const result = await r.json();
+    if (!result.ok) { note(result.message || 'Nie udało się zapisać ustawień Twitcha.', true); return; }
+    $('#tw-token').value = '';
+    $('#tw-token-state').textContent = result.token_set ? 'Token zapisany lokalnie.' : 'Brak tokenu OAuth.';
+    send({ type: 'twitch_start' });
+    note('Łączę z czatem Twitcha…');
+  } catch (e) { note(`Błąd konfiguracji Twitcha: ${e.message}`, true); }
+  finally { b.disabled = false; }
+};
+$('#tw-disconnect').onclick = () => { send({ type: 'twitch_stop' }); note('Rozłączam Twitcha…'); };
+
 // ---- ustawienia
-const KEYS = ['pitch', 'tempo', 'reverb', 'volume', 'mouth', 'temperature'];
+const KEYS = ['pitch', 'tempo', 'reverb', 'volume', 'mouth', 'fire', 'snore', 'temperature'];
 let dragging = false;
 function fillSettings(s) {
   if (!s || dragging) return;
@@ -162,5 +241,7 @@ async function loadModels() {
 
 loadPhrases();
 loadCharacter();
+loadKnowledgeBase();
 loadModels();
+loadTwitchConfig();
 connect();

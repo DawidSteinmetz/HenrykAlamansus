@@ -39,6 +39,7 @@
   #live:empty { display: none; }
   #char-desc { min-height: 140px; font-size: 15px; }
   #char-name { width: 100%; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: inherit; }
+  input[type=text], input[type=password] { width: 100%; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; font: inherit; }
   .moods { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-top: 12px; }
   .moods button { padding: 8px 4px; font-size: 13px; display: flex; flex-direction: column; align-items: center; gap: 2px; }
   .moods button b { font-size: 22px; font-weight: 400; }
@@ -56,6 +57,11 @@
   input[type=range] { width: 100%; accent-color: var(--gold); }
   a { color: var(--gold); }
   .hint { font-size: 12px; color: var(--mute); }
+  .knowledge-grid { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 10px; }
+  .knowledge-card { border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+  .knowledge-card h3 { margin: 0 0 4px; color: var(--gold); font: 600 15px system-ui; }
+  .knowledge-card p { margin: 0 0 8px; }
+  .knowledge-card textarea { min-height: 110px; font-size: 14px; }
 </style>
 </head>
 <body>
@@ -76,8 +82,8 @@
   <button class="stop">Przerwij</button>
 </div>
 <div class="row improv-only">
-  <button id="direct" class="primary" title="Polecenie dla postaci, gracze go nie słyszą">🎭 Reżyseria</button>
-  <button id="player" class="primary alt" title="Słowa gracza – postać mu odpowie">🗣 Gracz mówi</button>
+  <button id="direct" class="primary" title="Wyślij polecenie dla postaci; gracze go nie słyszą">🎭 Wyślij reżyserię</button>
+  <button id="player" class="primary alt" title="Wyślij słowa gracza; postać mu odpowie">🗣 Wyślij słowa gracza</button>
   <button class="stop">Przerwij</button>
 </div>
 <div class="row improv-only opts">
@@ -86,6 +92,20 @@
 </div>
 <div id="live" class="improv-only"></div>
 <div id="msg"></div>
+
+<details id="twitch-box">
+  <summary>Twitch · głosowe odpowiedzi na czat</summary>
+  <p class="hint">Portret będzie czytał wiadomości z kanału i odpowiadał głosem na streamie. Podaj login konta Twitch, które uzyskało token z uprawnieniem <code>chat:read</code>, oraz nazwę kanału do obserwowania.</p>
+  <label style="display:block">Kanał Twitch <input id="tw-channel" type="text" placeholder="np. dawidsteinmetz" autocomplete="off"></label>
+  <label style="display:block">Login konta z tokenem <input id="tw-user" type="text" placeholder="login konta Twitch" autocomplete="off"></label>
+  <label style="display:block">Token OAuth <input id="tw-token" type="password" placeholder="pozostaw puste, aby użyć zapisanego" autocomplete="new-password"></label>
+  <div class="hint" id="tw-token-state">Token nie jest ustawiony.</div>
+  <div class="row"><button id="tw-connect" class="primary">Zapisz i połącz</button><button id="tw-disconnect">Rozłącz</button></div>
+  <p class="hint" id="tw-status">Niepołączono</p>
+  <p class="hint" id="tw-activity">Odebrane: 0 · Odpowiedzi: 0</p>
+  <p class="hint" id="tw-last"></p>
+  <p class="hint">Potrzebny jest token OAuth konta Twitch ze scope <code>chat:read</code>. Instrukcja i autoryzacja: <a href="https://dev.twitch.tv/docs/chat/irc/" target="_blank" rel="noreferrer">oficjalna dokumentacja IRC Twitcha</a>. Token zostaje lokalnie na tym komputerze.</p>
+</details>
 
 <div class="moods" id="moods">
   <button data-m="idle"><b>🙂</b>Spokój</button>
@@ -103,17 +123,24 @@
 
 <details>
   <summary>Postać (dla improwizacji)</summary>
-  <p class="hint">Kim jest postać z obrazu: charakter, wiedza o świecie, sposób mówienia. Model AI trzyma się tego opisu.</p>
+  <p class="hint">Ustaw osobno tożsamość, zachowanie wobec rozmówców i fakty z historii. Model korzysta z tych instrukcji w improwizacji i odpowiedziach na Twitchu.</p>
   <input id="char-name" placeholder="Imię postaci">
-  <textarea id="char-desc" style="margin-top:8px" placeholder="Charakter i sposób mówienia"></textarea>
-  <p class="hint">Wiedza postaci: biografia, daty, osoby, miejsca. Krótkie punkty działają lepiej niż długa proza,
-    bo każde dodatkowe zdanie spowalnia odpowiedzi.</p>
-  <textarea id="char-know" style="min-height: 200px; font-size: 14px;" placeholder="- Urodzony…"></textarea>
+  <textarea id="char-desc" style="margin-top:8px" placeholder="Kim jest postać: rola, osobowość, sposób mówienia"></textarea>
+  <label style="display:block;margin-top:12px">Jak ma się zachowywać</label>
+  <textarea id="char-behavior" style="min-height:160px;font-size:15px" placeholder="Np. Jesteś uprzejmym mędrcem. Cieszysz się, że ktoś Cię zagadnął. Odpowiadasz spokojnie i z życzliwością; nie pouczasz z góry."></textarea>
+  <p class="hint">Opisz relację z rozmówcą, emocje, reakcję na długie czekanie i granice tonu. Konkretne instrukcje działają lepiej niż same etykiety typu „miły”.</p>
   <div class="hint" id="know-len"></div>
   <div class="row"><button id="char-save">Zapisz postać</button></div>
   <label>Model <select id="llm" style="grid-column: span 2; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 6px;"></select></label>
   <label>Fantazja <input type="range" id="temperature" min="0.2" max="1.3" step="0.05"><span></span></label>
   <p class="hint">Fantazja (temperatura): mniej = przewidywalnie, więcej = barwniej, ale chaotyczniej.</p>
+</details>
+
+<details id="knowledge-box">
+  <summary>Gawędziarz · baza wiedzy w 12 kategoriach</summary>
+  <p class="hint">Wpisuj fakty, osoby, miejsca i anegdoty. Do modelu trafiają tylko najlepiej dopasowane kategorie; przy prośbie o opowieść może sięgnąć po najbogatszą z nich. Nie dopisuj tu instrukcji stylu — są w sekcji „Postać”.</p>
+  <div id="knowledge-categories" class="knowledge-grid"></div>
+  <div class="row"><button id="knowledge-save" class="primary">Zapisz bazę wiedzy</button></div>
 </details>
 
 <details>
@@ -123,8 +150,12 @@
   <label>Pogłos <input type="range" id="reverb" min="0" max="0.6" step="0.01"><span></span></label>
   <label>Głośność <input type="range" id="volume" min="0" max="1.5" step="0.01"><span></span></label>
   <label>Usta <input type="range" id="mouth" min="0.3" max="2" step="0.05"><span></span></label>
+  <label>Kominek <input type="range" id="fire" min="0" max="1" step="0.01"><span></span></label>
+  <label>Chrapanie <input type="range" id="snore" min="0" max="1.5" step="0.01"><span></span></label>
   <p class="hint">Ton &lt; 1 = niższy, starszy głos (zmienia też tempo, wyrównasz to suwakiem Tempo, gdzie mniej = szybciej).
-    „Usta” to siła otwierania ust.</p>
+    „Usta” to siła otwierania ust. Kominek i chrapanie: 0 = wyłączone. Własne nagrania wrzuć do
+    <code>web/assets/dzwieki/kominek</code> i <code>web/assets/dzwieki/chrapanie</code> (mp3/ogg/wav); bez nich portret
+    generuje dźwięki sam. Chrapnięcia są losowane.</p>
   <p class="hint"><a href="/portret?kalibracja=1" target="_blank">Kalibracja punktów twarzy</a> ·
     <a href="/portret" target="_blank">Ekran portretu</a></p>
 </details>

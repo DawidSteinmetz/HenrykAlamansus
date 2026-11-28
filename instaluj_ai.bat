@@ -1,5 +1,5 @@
 @echo off
-rem Instaluje przenosna Ollame i polski model Bielik w folderze projektu (bez instalacji w systemie).
+rem Instaluje przenosna Ollame i szybki polski model Bielik w folderze projektu.
 cd /d "%~dp0"
 if not exist ollama\ollama.exe (
   echo Pobieram Ollame...
@@ -9,6 +9,6 @@ set OLLAMA_HOST=127.0.0.1:11435
 set OLLAMA_MODELS=%~dp0models
 start "" /b ollama\ollama.exe serve
 timeout /t 3 >nul
-ollama\ollama.exe pull SpeakLeash/bielik-11b-v3.1-instruct:Q4_K_M
+ollama\ollama.exe pull SpeakLeash/bielik-4.5b-v3.0-instruct:Q8_0
 echo Gotowe. Zamknij to okno i uruchom start.bat
 pause

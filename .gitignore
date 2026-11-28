@@ -1,8 +1,11 @@
 ﻿.venv/
 .python/
 cache/
+__pycache__/
+*.py[cod]
 voices/
 ustawienia.json
+twitch.json
 test.wav
 ollama/
 models/

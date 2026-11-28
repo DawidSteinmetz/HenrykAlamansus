@@ -11,7 +11,7 @@
   #wake {
     position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
     background: rgba(0,0,0,.55); color: #e9d9b0; font: 600 28px Georgia, serif; letter-spacing: .04em;
-    cursor: pointer; text-align: center; line-height: 1.5;
+    cursor: pointer; text-align: center; line-height: 1.5; border: 0; padding: 0; width: 100%; height: 100%;
   }
   #wake small { display: block; font: 15px system-ui, sans-serif; opacity: .7; letter-spacing: 0; }
   #conn { position: fixed; right: 10px; bottom: 8px; width: 8px; height: 8px; border-radius: 50%; background: #a33; opacity: .7; }
@@ -29,7 +29,7 @@
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="wake">Kliknij, aby obudzić obraz<small>(odblokowuje dźwięk · klawisz F = pełny ekran)</small></div>
+<button id="wake" type="button">Kliknij, aby obudzić obraz<small>(odblokowuje dźwięk · klawisz F = pełny ekran)</small></button>
 <div id="conn"></div>
 <script src="/web/portret.js"></script>
 </body>

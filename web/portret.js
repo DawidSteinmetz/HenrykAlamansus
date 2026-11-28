@@ -21,9 +21,10 @@ uniform vec4 uMouth;            // cx, cy, półszer., y nosa
 uniform float uChinY;
 uniform vec4 uHead;             // cx, cy, rx, ry
 uniform vec2 uPivot;
-uniform float uJaw, uWidth, uBrow, uHeadRot, uBreath, uLight, uVig;
+uniform float uJaw, uWidth, uRound, uBrow, uHeadRot, uBreath, uLight, uVig;
 uniform vec2 uBlink, uHeadOff;
 uniform vec3 uTint;
+uniform vec3 uBody;             // całe ciało: przesunięcie x, y, obrót (wiercenie we śnie)
 
 vec2 blink(vec2 P, vec4 E, float b, inout float lash){
   float dx = (P.x - E.x) / E.z;
@@ -61,6 +62,14 @@ void main(){
   float hm = 1.0 - smoothstep(0.85, 1.6, hd);
   P.y += uBreath * max(body * (1.0 - 0.5*P.y/uImg.y), hm*0.6);
 
+  // całe ciało (wiercenie we śnie): przesunięcie i obrót wokół punktu pod obrazem, jak na krześle
+  float sw = uHead.z * 3.0;
+  float fig = max(hm, smoothstep(uChinY - 80.0, uChinY + 20.0, P.y) * (1.0 - smoothstep(sw*0.75, sw*1.2, abs(P.x - uHead.x))));
+  vec2 bp = vec2(uHead.x, uImg.y * 1.15);
+  vec2 br = P - bp;
+  float ba = -uBody.z * fig;
+  P = bp + vec2(cos(ba)*br.x - sin(ba)*br.y, sin(ba)*br.x + cos(ba)*br.y) - uBody.xy * fig;
+
   // głowa: obrót wokół szyi + przesunięcie
   vec2 rel = P - uPivot;
   float a = -uHeadRot * hm;
@@ -80,9 +89,11 @@ void main(){
   vec2 Pm = P;
   float w = uMouth.z * uWidth;
   float dx = P.x - uMouth.x;
-  float le = sqrt(max(0.0, 1.0 - (dx/w)*(dx/w)));
+  float ax = abs(dx) / w;
+  // migdałowy kształt: szeroki środek, wąskie kąciki; przy „o/u” bardziej okrągły
+  float le = pow(max(0.0, 1.0 - pow(ax, mix(2.2, 1.6, uRound))), mix(0.85, 0.6, uRound));
   float cav = uJaw * le;
-  float up = uJaw * 0.22 * le;
+  float up = uJaw * (0.18 + 0.12*uRound) * le;
   if (P.y >= uMouth.y) {
     float yy = P.y - uMouth.y;
     float hx = 1.0 - smoothstep(w*0.7, w*2.4, abs(dx));
@@ -98,15 +109,25 @@ void main(){
 
   // wnętrze ust
   float top = uMouth.y - up, bot = uMouth.y + cav;
-  float cm = smoothstep(top - 0.8, top + 0.8, Pm.y) * (1.0 - smoothstep(bot - 0.8, bot + 0.8, Pm.y))
-           * smoothstep(0.0, 0.2, le) * step(0.3, uJaw);
+  float lipOn = smoothstep(0.0, 0.12, le) * smoothstep(0.4, 1.2, uJaw);
+  float cm = smoothstep(top - 0.7, top + 0.9, Pm.y) * (1.0 - smoothstep(bot - 0.9, bot + 0.7, Pm.y)) * lipOn;
   if (cm > 0.0) {
     float depth = (Pm.y - top) / max(bot - top, 1.0);
-    vec3 inside = mix(vec3(0.16, 0.06, 0.05), vec3(0.06, 0.02, 0.02), smoothstep(0.0, 0.7, depth));
-    float teeth = (1.0 - smoothstep(0.0, 0.32, depth)) * (1.0 - smoothstep(0.35, 0.75, abs(dx)/w)) * smoothstep(3.0, 9.0, uJaw);
-    inside = mix(inside, vec3(0.55, 0.49, 0.41) * 0.65, teeth * 0.75);
+    vec3 inside = mix(vec3(0.15, 0.05, 0.045), vec3(0.07, 0.022, 0.02), smoothstep(0.0, 0.8, depth));
+    inside *= 0.55 + 0.45 * (1.0 - ax);                       // kąciki głębiej w cieniu
+    // górne zęby: wąski pas tuż pod wargą, dopiero przy większym otwarciu
+    float teeth = smoothstep(0.0, 0.06, depth) * (1.0 - smoothstep(0.16, 0.3, depth))
+                * (1.0 - smoothstep(0.3, 0.65, ax)) * smoothstep(5.0, 11.0, uJaw);
+    inside = mix(inside, vec3(0.50, 0.45, 0.38) * 0.6, teeth * 0.6);
+    // język przy szerokim otwarciu
+    float tongue = smoothstep(0.55, 0.85, depth) * (1.0 - smoothstep(0.5, 0.8, ax)) * smoothstep(7.0, 13.0, uJaw);
+    inside = mix(inside, vec3(0.30, 0.10, 0.09), tongue * 0.6);
     col = mix(col, inside, cm);
   }
+  // cień warg wokół otworu – usta nie wyglądają jak wycięta dziura
+  float rim = (1.0 - smoothstep(0.0, 2.5, Pm.y - bot)) * step(bot, Pm.y)
+            + (1.0 - smoothstep(0.0, 2.0, top - Pm.y)) * step(Pm.y, top);
+  col *= 1.0 - 0.25 * rim * lipOn;
   col *= 1.0 - 0.55 * lash;
 
   // światło, nastrój, winieta
@@ -136,8 +157,8 @@ const loc = gl.getAttribLocation(prog, 'p');
 gl.enableVertexAttribArray(loc);
 gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
 const U = {};
-for (const n of ['uTex','uRes','uImg','uEyeL','uEyeR','uMouth','uChinY','uHead','uPivot','uJaw','uWidth','uBrow',
-                 'uHeadRot','uBreath','uLight','uVig','uBlink','uHeadOff','uTint'])
+for (const n of ['uTex','uRes','uImg','uEyeL','uEyeR','uMouth','uChinY','uHead','uPivot','uJaw','uWidth','uRound','uBrow',
+                 'uHeadRot','uBreath','uLight','uVig','uBlink','uHeadOff','uTint','uBody'])
   U[n] = gl.getUniformLocation(prog, n);
 
 const tex = gl.createTexture();
@@ -172,17 +193,17 @@ function derived() {
 
 // ------------------------------------------------------------------ stan animacji
 const MOODS = {
-  idle:     { blink: 0,    brow: 0,    rot: 0,     ox: 0, oy: 0,  breath: 1.6, period: 4.6, light: 1.0,  vig: .35, tint: [1, 1, 1],         tremble: 0 },
-  thinking: { blink: .3,   brow: 1.6,  rot: .035,  ox: 4, oy: -3, breath: 1.4, period: 5.5, light: .98,  vig: .38, tint: [1, 1, 1],         tremble: 0 },
-  sleep:    { blink: 1,    brow: -.6,  rot: -.03,  ox: 0, oy: 9,  breath: 2.6, period: 6.5, light: .82,  vig: .55, tint: [.93, .96, 1.05],  tremble: 0 },
-  angry:    { blink: .22,  brow: 3.6,  rot: 0,     ox: 0, oy: -2, breath: 2.2, period: 2.7, light: 1.03, vig: .55, tint: [1.12, .93, .88],  tremble: 1 },
-  happy:    { blink: .12,  brow: -1.2, rot: -.015, ox: 0, oy: -1, breath: 1.8, period: 4.0, light: 1.06, vig: .3,  tint: [1.05, 1.01, .95], tremble: 0 },
+  idle:     { blink: 0,    brow: 0,    rot: 0,     ox: 0, oy: 0,  breath: 2.8, period: 4.6, light: 1.0,  vig: .35, tint: [1, 1, 1],         tremble: 0 },
+  thinking: { blink: .3,   brow: 2.2,  rot: .055,  ox: 7, oy: -5, breath: 2.5, period: 5.5, light: .98,  vig: .38, tint: [1, 1, 1],         tremble: 0 },
+  sleep:    { blink: 1,    brow: -.8,  rot: -.04,  ox: 0, oy: 11, breath: 3.2, period: 6.5, light: .82,  vig: .55, tint: [.93, .96, 1.05],  tremble: 0 },
+  angry:    { blink: .22,  brow: 4.2,  rot: 0,     ox: 0, oy: -3, breath: 3.0, period: 2.7, light: 1.03, vig: .55, tint: [1.12, .93, .88],  tremble: 1.4 },
+  happy:    { blink: .12,  brow: -1.5, rot: -.025, ox: 0, oy: -2, breath: 2.8, period: 4.0, light: 1.06, vig: .3,  tint: [1.05, 1.01, .95], tremble: 0 },
 };
 let mood = 'idle';
 const cur = { ...MOODS.idle, tint: [...MOODS.idle.tint] };
 let settings = { pitch: .88, reverb: .18, volume: 1, mouth: 1 };
 let blinkT = -1, nextBlink = 2, doubleBlink = false;
-let env = 0, width = 1, speaking = false, testMouth = false, breathPhase = 0;
+let env = 0, width = 1, round = 0, voicePeak = 0.12, speaking = false, testMouth = false, breathPhase = 0;
 
 function lerp(a, b, k) { return a + (b - a) * k; }
 
@@ -214,6 +235,7 @@ function initAudio() {
   src.connect(dry); src.connect(conv); conv.connect(wet);
   dry.connect(master); wet.connect(master); master.connect(actx.destination);
   applySettings();
+  initAmbience();
   return actx.resume();
 }
 function applySettings() {
@@ -222,14 +244,24 @@ function applySettings() {
   wet.gain.value = +settings.reverb || 0;
   dry.gain.value = 1 - (+settings.reverb || 0) * 0.4;
   master.gain.value = +settings.volume || 1;
+  if (fireGain) fireGain.gain.setTargetAtTime(Math.max(0, +settings.fire || 0), actx.currentTime, 0.4);
+  if (sfxGain) sfxGain.gain.value = Math.max(0, +settings.snore || 0);
 }
 let queue = [], thinking = false, busy = false;
 function playUrl(url) {
   thinking = false; busy = true;
   audio.src = url;
   audio.playbackRate = +settings.pitch || 1;
-  audio.play().catch(err => console.warn('Odtwarzanie zablokowane – kliknij ekran.', err));
+  audio.play().catch(err => {
+    console.warn('Odtwarzanie zablokowane – kliknij ekran.', err);
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'audio_ready', value: false }));
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'portrait_error', message: `audio.play: ${err.message || err}` }));
+  });
 }
+audio.addEventListener('error', () => {
+  const detail = audio.error ? `kod ${audio.error.code}` : 'nieznany błąd';
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'portrait_error', message: `Nie można odtworzyć pliku głosu (${detail}).` }));
+});
 audio.addEventListener('ended', () => {
   if (queue.length) { setTimeout(() => queue.length && playUrl(queue.shift()), 180); return; }  // krótki oddech między zdaniami
   busy = false; setSpeaking(false);
@@ -237,25 +269,210 @@ audio.addEventListener('ended', () => {
 audio.addEventListener('pause', () => setSpeaking(false));
 audio.addEventListener('playing', () => setSpeaking(true));
 
+const clamp01 = (x) => Math.min(1, Math.max(0, x));
 function readVoice(dt) {
-  let target = 0, wTarget = 1;
+  let target = 0, wTarget = 1, rTarget = 0;
   if (analyser && speaking) {
     analyser.getFloatTimeDomainData(timeBuf);
     let sum = 0;
     for (let i = 0; i < timeBuf.length; i++) sum += timeBuf[i] * timeBuf[i];
     const rms = Math.sqrt(sum / timeBuf.length);
-    target = Math.min(1, Math.max(0, (rms - 0.02) / 0.3));
+    // automatyczna czułość: głośność względem ostatnich szczytów, więc usta zamykają się między sylabami
+    // niezależnie od tego, czy nagranie jest ciche, czy głośne
+    voicePeak = Math.max(rms, Math.max(0.05, voicePeak * Math.exp(-dt / 2.5)));
+    target = rms < 0.012 ? 0 : Math.pow(clamp01((rms / voicePeak - 0.2) / 0.7), 0.8);
     analyser.getByteFrequencyData(freqBuf);
     const hz = actx.sampleRate / analyser.fftSize;
     let num = 0, den = 0;
     for (let i = Math.floor(200 / hz); i < Math.floor(5000 / hz); i++) { num += freqBuf[i] * i * hz; den += freqBuf[i]; }
     const centroid = den ? num / den : 1000;
-    wTarget = 0.86 + 0.3 * Math.min(1, Math.max(0, (centroid - 900) / 1800));
+    rTarget = clamp01((1150 - centroid) / 450);               // ciemne „o/u” – usta zaokrąglone
+    wTarget = 0.9 + 0.22 * clamp01((centroid - 1000) / 1600) - 0.12 * rTarget;   // jasne „e/i” – szerzej
   }
-  if (testMouth) { const t = performance.now() / 1000; target = Math.max(0, Math.sin(t * 7) * 0.5 + Math.sin(t * 11.3) * 0.4); }
-  const k = 1 - Math.exp(-dt / (target > env ? 0.025 : 0.07));
+  if (testMouth) { const t = performance.now() / 1000; target = Math.max(0, Math.sin(t * 7) * 0.5 + Math.sin(t * 11.3) * 0.4); rTarget = Math.max(0, Math.sin(t * 1.3)); }
+  const k = 1 - Math.exp(-dt / (target > env ? 0.03 : 0.06));
   env = lerp(env, target, k);
   width = lerp(width, wTarget, 1 - Math.exp(-dt / 0.08));
+  round = lerp(round, rTarget, 1 - Math.exp(-dt / 0.1));
+}
+
+// ------------------------------------------------------------------ kominek i chrapanie
+let fireGain = null, sfxGain = null, sfxAnalyser = null, sfxBuf = null, snoreEnv = 0, snoreSrc = null, lastSnore = '';
+let sounds = { kominek: [], chrapanie: [] };
+const decoded = {};
+const rand = (a, b) => a + Math.random() * (b - a);
+const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+function decode(url) {
+  if (!decoded[url]) decoded[url] = fetch(url).then(r => r.arrayBuffer()).then(b => actx.decodeAudioData(b));
+  return decoded[url];
+}
+function stereoBuffer(secs) { return actx.createBuffer(2, Math.floor(actx.sampleRate * secs), actx.sampleRate); }
+// szum ognia: ciemny, „brązowy” szum z wolnym falowaniem
+function synthRoar(secs) {
+  const b = stereoBuffer(secs), sr = actx.sampleRate;
+  for (let c = 0; c < 2; c++) {
+    const d = b.getChannelData(c); let last = 0;
+    for (let i = 0; i < d.length; i++) {
+      last = (last + 0.02 * (Math.random() * 2 - 1)) / 1.02;
+      d[i] = last * 3.2 * (0.75 + 0.25 * Math.sin(2 * Math.PI * (i / sr) * 0.27 + c * 1.7));
+    }
+    const f = Math.floor(sr * 0.05);                         // miękki szew pętli
+    for (let i = 0; i < f; i++) { d[i] *= i / f; d[d.length - 1 - i] *= i / f; }
+  }
+  return b;
+}
+// trzaski polan: krótkie, losowe impulsy, czasem większy „strzał”
+function synthCrackles(secs) {
+  const b = stereoBuffer(secs), sr = actx.sampleRate, L = b.getChannelData(0), R = b.getChannelData(1);
+  let t = 0;
+  while (t < L.length) {
+    t += Math.floor(sr * (Math.random() < 0.2 ? rand(0.01, 0.06) : rand(0.08, 0.6)));
+    const pop = Math.random() < 0.06;
+    const amp = pop ? rand(0.4, 0.8) : Math.pow(Math.random(), 3) * 0.6 + 0.04;
+    const len = Math.floor(sr * (pop ? rand(0.02, 0.05) : rand(0.002, 0.01)));
+    const pan = Math.random(); let smooth = 0;
+    for (let j = 0; j < len && t + j < L.length; j++) {
+      const n = Math.random() * 2 - 1;
+      smooth = pop ? smooth * 0.8 + n * 0.2 : n;
+      const v = amp * smooth * Math.exp(-j / (len / 4));
+      L[t + j] += v * (1 - pan); R[t + j] += v * pan;
+    }
+  }
+  return b;
+}
+function loopSource(buffer, ...chain) {
+  const s = actx.createBufferSource(); s.buffer = buffer; s.loop = true;
+  let node = s; for (const n of chain) { node.connect(n); node = n; }
+  node.connect(fireGain); s.start(actx.currentTime + Math.random() * 0.5);
+  return s;
+}
+async function initAmbience() {
+  fireGain = actx.createGain(); fireGain.gain.value = 0; fireGain.connect(actx.destination);
+  sfxGain = actx.createGain(); sfxAnalyser = actx.createAnalyser(); sfxAnalyser.fftSize = 512;
+  sfxBuf = new Float32Array(sfxAnalyser.fftSize);
+  sfxGain.connect(sfxAnalyser); sfxGain.connect(actx.destination);
+  try { sounds = await (await fetch('/api/dzwieki')).json(); } catch { /* zostają dźwięki generowane */ }
+  let fileFire = null;
+  if (sounds.kominek.length) { try { fileFire = await decode(pick(sounds.kominek)); } catch (e) { console.warn('Kominek:', e); } }
+  if (fileFire) loopSource(fileFire);
+  else {
+    const lp = actx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 520;
+    const hp = actx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 900;
+    const cg = actx.createGain(); cg.gain.value = 0.7;
+    loopSource(synthRoar(11), lp);                            // różne długości pętli = brak słyszalnego powtórzenia
+    loopSource(synthCrackles(17), hp, cg);
+  }
+  applySettings();
+}
+function stopSnore() { if (snoreSrc) { try { snoreSrc.stop(); } catch { /* już skończone */ } snoreSrc = null; } }
+// syntetyczne chrapnięcie: szum przepuszczony przez „gardło” i drgający z częstotliwością ~30 Hz
+function synthSnore(dur) {
+  const now = actx.currentTime, sr = actx.sampleRate;
+  const nb = actx.createBuffer(1, Math.floor(sr * dur), sr), d = nb.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  const src = actx.createBufferSource(); src.buffer = nb;
+  const bp = actx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = rand(180, 260); bp.Q.value = 0.9;
+  const lp = actx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 900;
+  const amp = actx.createGain(); amp.gain.value = 0.55;
+  const osc = actx.createOscillator(); osc.frequency.value = rand(26, 38);
+  const og = actx.createGain(); og.gain.value = 0.45; osc.connect(og); og.connect(amp.gain);
+  const envG = actx.createGain(); envG.gain.value = 0;
+  envG.gain.setValueCurveAtTime(new Float32Array([0, 0.5, 1, 0.9, 0.5, 0]), now, dur);
+  src.connect(bp); bp.connect(lp); lp.connect(amp); amp.connect(envG); envG.connect(sfxGain);
+  src.start(now); osc.start(now); src.stop(now + dur); osc.stop(now + dur);
+  snoreSrc = src;
+}
+async function playSnore(dur) {
+  if (!actx || !sfxGain || !(+settings.snore > 0)) return;
+  stopSnore();
+  if (sounds.chrapanie.length) {
+    const others = sounds.chrapanie.filter(u => u !== lastSnore);
+    const url = pick(others.length ? others : sounds.chrapanie); lastSnore = url;
+    try {
+      const s = actx.createBufferSource(); s.buffer = await decode(url);
+      s.playbackRate.value = rand(0.94, 1.06);                 // każde chrapnięcie trochę inne
+      s.connect(sfxGain); s.start(); snoreSrc = s; return;
+    } catch (e) { console.warn('Chrapanie:', url, e); }
+  }
+  synthSnore(dur);
+}
+function readSnore(dt) {
+  let target = 0;
+  if (sfxAnalyser && snoreSrc) {
+    sfxAnalyser.getFloatTimeDomainData(sfxBuf);
+    let sum = 0; for (let i = 0; i < sfxBuf.length; i++) sum += sfxBuf[i] * sfxBuf[i];
+    target = clamp01(Math.sqrt(sum / sfxBuf.length) / Math.max(0.03, 0.1 * (+settings.snore || 1)));
+  }
+  snoreEnv = lerp(snoreEnv, target, 1 - Math.exp(-dt / (target > snoreEnv ? 0.08 : 0.2)));
+}
+
+// ------------------------------------------------------------------ sen: wiercenie, przysypianie, mlaskanie
+const ease = (x) => x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
+const POSE0 = { bx: 0, by: 0, br: 0, hy: 0, hr: 0 };
+const SL = { pose: { ...POSE0 }, from: null, to: null, t0: 0, dur: 0, next: 6, nod: null, nextNod: 18,
+             chew: null, nextChew: 25, flutterT: -99, nextFlutter: 12, snoreMode: true, nextMode: 40, cycle: 0 };
+function updateSleep(dt, t, on) {
+  const out = { ...SL.pose, bx2: 0, jaw: 0, lid: 0 };
+  if (!on) {                                                   // po przebudzeniu ciało wraca do pozycji
+    for (const k in POSE0) SL.pose[k] = lerp(SL.pose[k], 0, 1 - Math.exp(-dt * 2));
+    SL.from = SL.nod = SL.chew = null;
+    return { ...SL.pose, bx2: 0, jaw: 0, lid: 0 };
+  }
+  // wiercenie: co jakiś czas przesuwa się w fotelu i zostaje w nowej pozycji
+  SL.next -= dt;
+  if (!SL.from && !SL.nod && SL.next <= 0) {
+    SL.from = { ...SL.pose };
+    SL.to = { bx: rand(-8, 8), by: rand(0, 6), br: rand(-0.022, 0.022), hy: rand(-2, 7), hr: rand(-0.06, 0.05) };
+    SL.t0 = t; SL.dur = rand(1.3, 2.6); SL.next = rand(16, 40);
+  }
+  let shake = 0;
+  if (SL.from) {
+    const x = Math.min(1, (t - SL.t0) / SL.dur), e = ease(x);
+    for (const k in POSE0) SL.pose[k] = lerp(SL.from[k], SL.to[k], e);
+    shake = Math.sin(x * Math.PI);
+    if (x >= 1) SL.from = null;
+  }
+  Object.assign(out, SL.pose);
+  out.bx2 = shake * 2.5 * Math.sin(t * 11);
+  out.br += shake * 0.006 * Math.sin(t * 8.3);
+  out.hr += shake * 0.02 * Math.sin(t * 6.1);
+  // przysypianie: głowa powoli opada, potem gwałtownie się podrywa
+  SL.nextNod -= dt;
+  if (!SL.nod && !SL.from && SL.nextNod <= 0) { SL.nod = { t0: t, drop: rand(5, 9) }; SL.nextNod = rand(30, 70); }
+  if (SL.nod) {
+    const x = t - SL.nod.t0; let d;
+    if (x < SL.nod.drop) d = ease(x / SL.nod.drop);
+    else {
+      const y = (x - SL.nod.drop) / 0.35;
+      d = y < 1 ? 1 - ease(y) * 1.25 : -0.25 * (1 - Math.min(1, y - 1));
+      if (y >= 2) SL.nod = null;
+    }
+    out.hy += d * 10; out.hr += d * 0.035;
+  }
+  // mlaskanie przez sen
+  SL.nextChew -= dt;
+  if (!SL.chew && SL.nextChew <= 0) { SL.chew = { t0: t }; SL.nextChew = rand(25, 60); }
+  if (SL.chew) {
+    const x = t - SL.chew.t0;
+    if (x > 1.6) SL.chew = null;
+    else out.jaw = Math.max(0, Math.sin(x * Math.PI * 2 / 0.55)) * 0.35 * Math.sin(Math.PI * x / 1.6);
+  }
+  // drżenie powiek (sen REM)
+  SL.nextFlutter -= dt;
+  if (SL.nextFlutter <= 0) { SL.flutterT = t; SL.nextFlutter = rand(15, 40); }
+  const fx = t - SL.flutterT;
+  if (fx < 1.2) out.lid = 0.14 * Math.abs(Math.sin(fx * 25)) * (1 - fx / 1.2);
+  return out;
+}
+// chrapnięcia przy wdechu – seriami, z przerwami na ciszę
+function maybeSnore(on, period) {
+  const cycle = Math.floor((breathPhase + Math.PI / 2) / (2 * Math.PI));   // nowy cykl = początek wdechu
+  if (cycle === SL.cycle) return;
+  SL.cycle = cycle;
+  if (!on) return;
+  SL.nextMode -= period;
+  if (SL.nextMode <= 0) { SL.snoreMode = Math.random() < 0.65; SL.nextMode = rand(30, 90); }
+  if (SL.snoreMode && Math.random() < 0.75) playSnore(period * 0.45);
 }
 
 // ------------------------------------------------------------------ WebSocket
@@ -266,10 +483,13 @@ function setSpeaking(v) {
   speaking = v;
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'speaking', value: v }));
 }
-function setMood(m) { if (MOODS[m]) mood = m; }
+function setMood(m) { if (MOODS[m]) { mood = m; if (m !== 'sleep') stopSnore(); } }
 function connect() {
   ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?role=portrait`);
-  ws.onopen = () => { conn.classList.add('ok'); retry = 500; };
+  ws.onopen = () => {
+    conn.classList.add('ok'); retry = 500;
+    if (actx && actx.state === 'running') ws.send(JSON.stringify({ type: 'audio_ready', value: true }));
+  };
   ws.onclose = () => { conn.classList.remove('ok'); setTimeout(connect, retry = Math.min(retry * 2, 5000)); };
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
@@ -315,6 +535,9 @@ function frame(now) {
   for (let i = 0; i < 3; i++) cur.tint[i] = lerp(cur.tint[i], M.tint[i], k);
 
   readVoice(dt);
+  readSnore(dt);
+  const asleep = mood === 'sleep' && !speaking;
+  const Z = updateSleep(dt, t, asleep);
 
   // mruganie
   let blinkAnim = 0;
@@ -326,18 +549,23 @@ function frame(now) {
     blinkAnim = blinkT < 0.06 ? blinkT / 0.06 : Math.max(0, 1 - (blinkT - 0.06) / (d - 0.06));
     if (blinkT > d) { if (doubleBlink) { blinkT = -0.12; doubleBlink = false; } else blinkT = -1; }
   } else if (blinkT < -0.5) { /* czeka */ } else if (blinkT < 0 && blinkT > -1) { blinkT += dt; if (blinkT >= 0) blinkT = 0; }
-  const b = Math.max(cur.blink, blinkAnim * (1 - cur.blink * 0.0));
+  const b = Math.max(0, Math.max(cur.blink, blinkAnim) - Z.lid);
 
-  // oddech i drobne ruchy
+  // oddech i drobne ruchy (we śnie mniej kołysania, za to wiercenie z updateSleep)
   breathPhase += dt * 2 * Math.PI / cur.period;
-  const breath = (Math.sin(breathPhase) * 0.5 + 0.5) * cur.breath;
-  let rot = cur.rot + 0.006 * Math.sin(t * 0.37) + 0.004 * Math.sin(t * 0.71 + 1.3);
-  let ox = cur.ox + 2.2 * Math.sin(t * 0.23 + 0.5);
-  let oy = cur.oy + 1.2 * Math.sin(t * 0.31);
+  maybeSnore(asleep, cur.period);
+  const inhale = Math.sin(breathPhase) * 0.5 + 0.5;
+  const breath = inhale * cur.breath;
+  const awake = 1 - clamp01(cur.blink);                          // płynnie 0 we śnie, 1 na jawie
+  let rot = cur.rot + (0.013 * Math.sin(t * 0.37) + 0.008 * Math.sin(t * 0.71 + 1.3)) * (0.3 + 0.7 * awake) + Z.hr;
+  let ox = cur.ox + 5.0 * Math.sin(t * 0.23 + 0.5) * (0.3 + 0.7 * awake);
+  let oy = cur.oy + 2.8 * Math.sin(t * 0.31) + Z.hy;
   if (cur.tremble > 0.01) { ox += cur.tremble * 0.9 * Math.sin(t * 23); rot += cur.tremble * 0.002 * Math.sin(t * 17); }
-  const jawMax = LM ? Math.abs(LM.mouthR[0] - LM.mouthL[0]) * 0.17 : 12;
-  const jaw = env * jawMax * (+settings.mouth || 1);
-  oy += env * 1.6; rot += env * 0.004 * Math.sin(t * 2.1);
+  const jawMax = LM ? Math.abs(LM.mouthR[0] - LM.mouthL[0]) * 0.24 : 14;
+  // we śnie usta lekko uchylone w rytm oddechu, szerzej przy chrapnięciu i mlaskaniu
+  const sleepJaw = (1 - awake) * (0.08 + 0.06 * inhale) + snoreEnv * 0.4 + Z.jaw;
+  const jaw = Math.max(env * (+settings.mouth || 1), sleepJaw) * jawMax;
+  oy += env * 2.2 + snoreEnv * 1.5; rot += env * 0.008 * Math.sin(t * 2.1);
   const flicker = 1 + 0.012 * Math.sin(t * 7.3) + 0.008 * Math.sin(t * 13.1 + 2) + 0.006 * Math.sin(t * 2.3);
 
   const D = derived();
@@ -351,6 +579,8 @@ function frame(now) {
   gl.uniform2f(U.uPivot, D.pivot[0], D.pivot[1]);
   gl.uniform1f(U.uJaw, jaw);
   gl.uniform1f(U.uWidth, width);
+  gl.uniform1f(U.uRound, Math.max(round, snoreEnv * 0.6));
+  gl.uniform3f(U.uBody, Z.bx + Z.bx2, Z.by, Z.br);
   gl.uniform1f(U.uBrow, cur.brow);
   gl.uniform1f(U.uHeadRot, rot);
   gl.uniform1f(U.uBreath, breath);
@@ -365,10 +595,27 @@ requestAnimationFrame(frame);
 
 // ------------------------------------------------------------------ start, pełny ekran, kursor
 const wake = document.getElementById('wake');
-function start() { initAudio(); wake.style.display = 'none'; }
-wake.addEventListener('click', () => { start(); if (!CALIB) document.documentElement.requestFullscreen?.().catch(() => {}); });
-if (params.has('autostart') || CALIB) start();
-window.addEventListener('pointerdown', () => actx && actx.resume());
+function start() {
+  Promise.resolve(initAudio()).then(() => {
+    if (actx && actx.state === 'running' && ws && ws.readyState === 1)
+      ws.send(JSON.stringify({ type: 'audio_ready', value: true }));
+  }).catch(err => console.warn('Nie udało się aktywować audio:', err));
+  wake.style.display = 'none';
+}
+wake.addEventListener('click', () => {
+  start();
+  if (!CALIB && !params.has('autostart')) document.documentElement.requestFullscreen?.().catch(() => {});
+});
+if (CALIB) start();
+else if (params.has('autostart')) {
+  wake.innerHTML = 'Kliknij, aby włączyć dźwięk<small>Przeglądarka wymaga jednego kliknięcia po każdym odświeżeniu strony.</small>';
+}
+window.addEventListener('pointerdown', () => {
+  if (actx) actx.resume().then(() => {
+    if (actx.state === 'running' && ws && ws.readyState === 1)
+      ws.send(JSON.stringify({ type: 'audio_ready', value: true }));
+  });
+});
 window.addEventListener('keydown', (e) => {
   if (e.key === 'f' || e.key === 'F') {
     if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen();

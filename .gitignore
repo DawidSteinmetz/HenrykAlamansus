@@ -9,3 +9,12 @@ twitch.json
 test.wav
 ollama/
 models/
+gemini.json
+# nagrania głosu i pobrane dźwięki zostają lokalnie (repo jest publiczne)
+web/assets/dzwieki/**/*.wav
+web/assets/dzwieki/**/*.mp3
+web/assets/dzwieki/**/*.ogg
+web/assets/dzwieki/**/*.m4a
+web/assets/dzwieki/**/*.flac
+web/assets/dzwieki/**/*.webm
+web/assets/dzwieki/przerywniki_oryginaly/

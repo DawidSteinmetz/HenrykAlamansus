@@ -49,6 +49,8 @@
   .item { display: flex; gap: 6px; }
   .item button.t { flex: 1; text-align: left; font-size: 15px; padding: 10px 12px; min-height: 44px; }
   .item button.x { width: 44px; padding: 0; color: var(--mute); }
+  .fillers { display: flex; flex-wrap: wrap; gap: 6px; }
+  .fillers button { padding: 8px 12px; min-height: 40px; font-size: 14px; }
   #msg { min-height: 20px; font-size: 13px; color: var(--mute); margin-top: 6px; }
   #msg.err { color: #f08a74; }
   details { margin-top: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
@@ -115,6 +117,10 @@
   <button data-m="sleep"><b>😴</b>Sen</button>
 </div>
 
+<h2>Przerywniki (Twój głos)</h2>
+<div class="fillers" id="fillers"><span class="hint">Nagraj je na stronie <a href="/nagrania" target="_blank">Nagrania przerywników</a>.</span></div>
+<p class="hint">Klik = od razu losowe nagranie z kategorii. W Suflerze możesz zacząć tekst znacznikiem, np. <code>{namysl} No dobrze, opowiem wam…</code></p>
+
 <h2>Gotowe kwestie</h2>
 <div class="list" id="phrases"></div>
 
@@ -132,6 +138,11 @@
   <div class="hint" id="know-len"></div>
   <div class="row"><button id="char-save">Zapisz postać</button></div>
   <label>Model <select id="llm" style="grid-column: span 2; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 6px;"></select></label>
+  <label style="display:block">Klucz Gemini <input id="gem-key" type="password" placeholder="wklej klucz API z AI Studio" autocomplete="off"></label>
+  <div class="row"><button id="gem-save">Zapisz i sprawdź klucz</button></div>
+  <p class="hint" id="gem-info">Darmowy klucz: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>.
+    Gemini działa w chmurze i nie obciąża karty graficznej. Bez internetu albo po wyczerpaniu darmowego limitu
+    portret sam przełącza się na lokalnego Bielika.</p>
   <label>Fantazja <input type="range" id="temperature" min="0.2" max="1.3" step="0.05"><span></span></label>
   <p class="hint">Fantazja (temperatura): mniej = przewidywalnie, więcej = barwniej, ale chaotyczniej.</p>
 </details>
@@ -157,6 +168,7 @@
     <code>web/assets/dzwieki/kominek</code> i <code>web/assets/dzwieki/chrapanie</code> (mp3/ogg/wav); bez nich portret
     generuje dźwięki sam. Chrapnięcia są losowane.</p>
   <p class="hint"><a href="/portret?kalibracja=1" target="_blank">Kalibracja punktów twarzy</a> ·
+    <a href="/nagrania" target="_blank">Nagrania przerywników</a> ·
     <a href="/portret" target="_blank">Ekran portretu</a></p>
 </details>
 

@@ -11,6 +11,7 @@ import atexit
 import hashlib
 import json
 import os
+import random
 import re
 import socket
 import subprocess
@@ -37,6 +38,8 @@ PHRASES_FILE = ROOT / "kwestie.json"
 CHARACTER_FILE = ROOT / "postac.json"
 KNOWLEDGE_FILE = ROOT / "baza_wiedzy.json"
 TWITCH_FILE = ROOT / "twitch.json"
+GEMINI_FILE = ROOT / "gemini.json"   # klucz API Gemini – lokalnie, poza gitem
+GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
 OLLAMA_EXE = ROOT / "ollama" / "ollama.exe"
 OLLAMA_URL = "http://127.0.0.1:11435"   # własny port, żeby nie gryźć się z ewentualną systemową Ollamą
 PORT = 8765
@@ -52,7 +55,8 @@ DEFAULT_SETTINGS = {
     "mouth": 1.0,         # czułość ust
     "fire": 0.35,         # głośność kominka w tle (0 = wyłączony)
     "snore": 0.8,         # głośność chrapania we śnie (0 = bez chrapania)
-    "llm_model": "SpeakLeash/bielik-4.5b-v3.0-instruct:Q8_0",
+    "llm_model": "gemini:gemini-flash-latest",   # "gemini:<model>" = chmura Google, inaczej model lokalny z Ollamy
+    "local_model": "SpeakLeash/bielik-4.5b-v3.0-instruct:Q8_0",   # zapas, gdy Gemini jest niedostępny
     "temperature": 0.8,
 }
 
@@ -115,7 +119,55 @@ Zasady, których przestrzegasz zawsze:
 def system_prompt(user_msg: str = "") -> str:
     blok = relevant_knowledge(user_msg)
     return SYSTEM_TEMPLATE.format(imie=character["imie"], opis=character["opis"],
-                                  zachowanie=character.get("zachowanie", ""), wiedza_blok=blok)
+                                  zachowanie=character.get("zachowanie", ""), wiedza_blok=blok) + filler_rule()
+
+
+# ---------------------------------------------------------------- przerywniki (nagrany głos)
+FILLER_RE = re.compile(r"^\s*\{\s*([a-z_]+)\s*\}\s*")
+_filler_last: dict[str, str] = {}
+_filler_streak = 0
+
+
+def filler_categories() -> dict[str, dict]:
+    """Kategorie, w których są już nagrania: folder -> tytuł, przykładowe teksty, pliki."""
+    out = {}
+    for st in interjection_sets():
+        files = sorted((INTERJECTIONS_DIR / st["folder"]).glob("*.wav"))
+        if files:
+            out[st["folder"]] = {"title": st["title"], "examples": [i["text"] for i in st["items"][:3]], "files": files}
+    return out
+
+
+def filler_rule() -> str:
+    cats = filler_categories()
+    if not cats:
+        return ""
+    opisy = "; ".join(f"{{{k}}} – {v['title'].lower()}, np. „{'”, „'.join(v['examples'])}”" for k, v in cats.items())
+    return ("\n- Wyjątek od zakazu nawiasów: odpowiedź możesz zacząć JEDNYM znacznikiem przerywnika w nawiasach "
+            "klamrowych – wtedy przed twoimi słowami zabrzmi nagrany odgłos postaci. Dostępne: " + opisy + ". "
+            "Użyj go mniej więcej w co drugiej odpowiedzi i tylko wtedy, gdy naturalnie pasuje. Po znaczniku nie "
+            "powtarzaj tej samej reakcji własnymi słowami (żadnego „hmm” ani „dobre pytanie”) – od razu przejdź do treści.")
+
+
+def pick_filler(cat: str) -> str | None:
+    """Losowe nagranie z kategorii, bez powtórzenia ostatniego; co trzecia seria pod rząd jest pomijana."""
+    global _filler_streak
+    files = filler_categories().get(cat, {}).get("files", [])
+    if not files:
+        return None
+    if _filler_streak >= 2:          # dwie odpowiedzi z przerywnikiem pod rząd – trzecia bez
+        _filler_streak = 0
+        return None
+    choices = [f for f in files if f.name != _filler_last.get(cat)] or files
+    f = random.choice(choices)
+    _filler_last[cat] = f.name
+    _filler_streak += 1
+    return f"/web/assets/dzwieki/przerywniki/{cat}/{f.name}"
+
+
+def filler_reset_streak() -> None:
+    global _filler_streak
+    _filler_streak = 0
 
 
 def load_json(path: Path, default):
@@ -262,7 +314,7 @@ async def start_ollama() -> None:
     _ollama_proc = subprocess.Popen(
         [str(OLLAMA_EXE), "serve"], env=env,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "HIGH_PRIORITY_CLASS", 0),
     )
     atexit.register(lambda: _ollama_proc and _ollama_proc.terminate())
     for _ in range(40):
@@ -273,12 +325,16 @@ async def start_ollama() -> None:
 
 async def warm_up_llm() -> None:
     """Wczytuje model do karty graficznej, żeby pierwsza improwizacja nie czekała."""
+    if using_gemini():
+        print("  Model AI: Gemini (chmura)" + ("" if gemini_key() else " – brak klucza, odpowiada lokalny Bielik"))
+        if gemini_key():
+            return
     try:
         async with _llm_lock:
             async with httpx.AsyncClient(timeout=120) as c:
                 # przetwarza też opis postaci – Ollama trzyma go w pamięci, więc odpowiedzi startują w ułamku sekundy
                 r = await c.post(f"{OLLAMA_URL}/api/generate",
-                                 json={"model": settings["llm_model"], "prompt": chatml(improv.messages("")[:1]),
+                                 json={"model": local_model(), "prompt": chatml(improv.messages("")[:1]),
                                        "raw": True, "stream": False, "keep_alive": "60m",
                                        "options": {**LLM_OPTIONS, "num_predict": 1}})
             print("  Model AI:", "gotowy" if r.status_code == 200 else f"błąd {r.status_code}: {r.text[:200]}")
@@ -293,6 +349,126 @@ MAX_UTTERANCES = 12  # maksymalnie dwanaście mówionych części jednej gawędy
 # Do not stop at '[': the model can begin with a bracketed aside, which used
 # to terminate generation before it produced any speakable text.
 STOP = ["<|im_end|>", "<|im_start|>"]
+
+
+def using_gemini() -> bool:
+    return str(settings.get("llm_model", "")).startswith("gemini:")
+
+
+def local_model() -> str:
+    return settings.get("local_model") if using_gemini() else settings["llm_model"]
+
+
+def gemini_key() -> str:
+    return str(load_json(GEMINI_FILE, {}).get("api_key", "")).strip()
+
+
+class LLMUnavailable(Exception):
+    pass
+
+
+def gemini_contents(messages: list[dict]) -> tuple[str, list[dict]]:
+    """Format Gemini: osobna instrukcja systemowa, role user/model na przemian."""
+    system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+    contents: list[dict] = []
+    for m in messages:
+        if m["role"] == "system" or not m["content"]:
+            continue
+        role = "model" if m["role"] == "assistant" else "user"
+        if contents and contents[-1]["role"] == role:
+            contents[-1]["parts"][0]["text"] += "\n\n" + m["content"]
+        else:
+            contents.append({"role": role, "parts": [{"text": m["content"]}]})
+    if not contents or contents[0]["role"] != "user":
+        contents.insert(0, {"role": "user", "parts": [{"text": "(Rozmowa trwa.)"}]})
+    return system, contents
+
+
+# odgrywanie postaci (np. „wyśmiej go”) nie może być blokowane przez domyślnie ostre filtry
+GEMINI_SAFETY = [{"category": c, "threshold": "BLOCK_ONLY_HIGH"} for c in (
+    "HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_HATE_SPEECH",
+    "HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_DANGEROUS_CONTENT")]
+
+
+async def gemini_stream(messages: list[dict], temperature: float, max_tokens: int):
+    key = gemini_key()
+    if not key:
+        raise LLMUnavailable("brak klucza Gemini")
+    model = settings["llm_model"].split(":", 1)[1]
+    system, contents = gemini_contents(messages)
+    gen = {"temperature": temperature, "maxOutputTokens": max_tokens,
+           "thinkingConfig": {"thinkingBudget": 0}}   # bez „myślenia” – liczy się czas pierwszego słowa
+    body = {"systemInstruction": {"parts": [{"text": system}]}, "contents": contents,
+            "generationConfig": gen, "safetySettings": GEMINI_SAFETY}
+    url = f"{GEMINI_API}/models/{model}:streamGenerateContent?alt=sse"
+    async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=5)) as c:
+        for attempt in range(2):
+            async with c.stream("POST", url, json=body, headers={"x-goog-api-key": key}) as r:
+                if r.status_code != 200:
+                    err = (await r.aread()).decode(errors="replace")
+                    if r.status_code == 400 and attempt == 0 and "thinking" in err.lower():
+                        # model nie pozwala wyłączyć myślenia: zostaw mu zapas tokenów
+                        gen.pop("thinkingConfig", None)
+                        gen["maxOutputTokens"] = max(max_tokens * 4, 1024)
+                        continue
+                    try:
+                        err = json.loads(err)["error"]["message"]
+                    except (ValueError, KeyError, TypeError):
+                        pass
+                    raise LLMUnavailable(f"Gemini {r.status_code}: {err[:160]}")
+                async for line in r.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = json.loads(line[5:].strip() or "{}")
+                    block = data.get("promptFeedback", {}).get("blockReason")
+                    if block:
+                        raise LLMUnavailable(f"Gemini zablokował odpowiedź ({block})")
+                    for cand in data.get("candidates", []):
+                        for part in cand.get("content", {}).get("parts", []):
+                            if part.get("text") and not part.get("thought"):
+                                yield part["text"]
+                return
+
+
+async def ollama_stream(messages: list[dict], temperature: float, max_tokens: int):
+    payload = {
+        "model": local_model(),
+        "prompt": chatml(messages),
+        "raw": True,
+        "stream": True,
+        "keep_alive": "60m",
+        "options": {**LLM_OPTIONS, "temperature": temperature, "num_predict": max_tokens,
+                    "repeat_penalty": 1.1, "stop": STOP},
+    }
+    async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=5)) as c:
+        async with c.stream("POST", f"{OLLAMA_URL}/api/generate", json=payload) as r:
+            if r.status_code != 200:
+                body = (await r.aread()).decode(errors="replace")
+                raise RuntimeError(f"Ollama {r.status_code}: {body[:300]}")
+            async for line in r.aiter_lines():
+                if line:
+                    piece = json.loads(line).get("response", "")
+                    if piece:
+                        yield piece
+
+
+async def llm_stream(messages: list[dict], temperature: float, max_tokens: int, notice=None):
+    """Gemini, a gdy nie odpowie przed pierwszym słowem (brak klucza, sieci, limitu) – lokalny Bielik."""
+    if using_gemini():
+        started = False
+        try:
+            async for piece in gemini_stream(messages, temperature, max_tokens):
+                started = True
+                yield piece
+            return
+        except (LLMUnavailable, httpx.HTTPError) as e:
+            if started:
+                raise
+            print(f"  Gemini niedostępny ({e}) – odpowiada lokalny Bielik.")
+            if notice:
+                await notice(f"Gemini niedostępny ({str(e)[:120]}) – odpowiada lokalny Bielik.")
+    async for piece in ollama_stream(messages, temperature, max_tokens):
+        yield piece
 
 
 def chatml(messages: list[dict]) -> str:
@@ -617,6 +793,7 @@ async def _run_improv(ws: WebSocket | None, kind: str, text: str, review: bool) 
     user_msg = f"[WIDZ CZAT GRUPOWY]\n{text}" if kind == "viewer_group" else f"[{label}] {text}"
     t0 = time.perf_counter()
     full, pending, first = "", "", True
+    filler_cat = ""
     seq = 0
     spawned: list[asyncio.Task] = []
     utter = hashlib.sha1(f"{t0}".encode()).hexdigest()[:8]
@@ -625,6 +802,20 @@ async def _run_improv(ws: WebSocket | None, kind: str, text: str, review: bool) 
     token_limit = 220 if long_form else 110
     if not review:
         hub.speech_started.clear()
+
+    async def play_filler(cat: str) -> None:
+        nonlocal seq, first, filler_cat
+        if review:                       # w podglądzie znacznik wraca do tekstu dla MG – Sufler go zrozumie
+            filler_cat = cat
+            return
+        url = pick_filler(cat)
+        if not url:
+            return
+        await hub.send(hub.portraits, {"type": "say", "url": url, "text": "", "queue": seq > 0, "utter": utter, "raw": True})
+        seq += 1
+        if first:
+            await hub.send([ws] if ws else [], {"type": "said", "text": "", "ms": int((time.perf_counter() - t0) * 1000)})
+            first = False
 
     async def speak(sentence: str) -> None:
         nonlocal seq, first
@@ -651,15 +842,11 @@ async def _run_improv(ws: WebSocket | None, kind: str, text: str, review: bool) 
         if ws is None and not hub.portraits:
             await twitch_stage("no_portrait", "Brak podłączonego ekranu portretu; generuję mimo to")
     try:
-        payload = {
-            "model": settings["llm_model"],
-            "prompt": chatml(improv.messages(user_msg)),
-            "raw": True,
-            "stream": True,
-            "keep_alive": "60m",
-            "options": {**LLM_OPTIONS, "temperature": float(settings["temperature"]), "num_predict": token_limit,
-                        "repeat_penalty": 1.1, "stop": STOP},
-        }
+        messages = improv.messages(user_msg)
+
+        async def notice(msg: str) -> None:
+            await hub.send([ws] if ws else hub.panels, {"type": "error", "message": msg})
+
         speech_chain: asyncio.Task | None = None
         spoken: list[str] = []
 
@@ -674,44 +861,52 @@ async def _run_improv(ws: WebSocket | None, kind: str, text: str, review: bool) 
             spawned.append(t)
             return t
 
-        async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=5)) as c:
-            if ws is None:
-                await twitch_stage("generating", "Czekam na model AI")
-            async with c.stream("POST", f"{OLLAMA_URL}/api/generate", json=payload) as r:
-                if r.status_code != 200:
-                    body = (await r.aread()).decode(errors="replace")
-                    raise RuntimeError(f"Ollama {r.status_code}: {body[:300]}")
-                async for line in r.aiter_lines():
-                    if not line:
-                        continue
-                    chunk = json.loads(line)
-                    piece = chunk.get("response", "")
-                    if piece and ws is None and twitch_status.get("stage") == "generating":
-                        await twitch_stage("first_token", "Model AI rozpoczął odpowiedź")
-                    full += piece
-                    pending += piece
-                    if ws:
-                        await hub.send([ws], {"type": "improv_text", "text": full, "done": False})
-                    # wypowiadaj zdanie po zdaniu, nie czekając na całą odpowiedź
-                    parts = SENTENCE_END.split(pending)
-                    while len(parts) > 1:
-                        sentence = parts.pop(0)
-                        if len(sentence) < 12 and parts:   # bardzo krótkie zdania sklejamy z następnym
-                            parts[0] = sentence + " " + parts[0]
-                            continue
-                        speech_chain = queue_sentence(sentence)
-                    pending = parts[0] if parts else ""
-                    if not spoken and len(pending) > 45:
-                        cut = pending.rfind(", ", 30)
-                        if cut > 0:
-                            speech_chain = queue_sentence(pending[:cut + 1])
-                            pending = pending[cut + 2:]
-                    if chunk.get("done") or len(spoken) >= min(MAX_UTTERANCES, utterance_limit):
-                        break   # zamknięcie strumienia przerywa generowanie – postać nie przegaduje
+        if ws is None:
+            await twitch_stage("generating", "Czekam na model AI")
+        head, decided, used_filler = "", False, False
+        async for piece in llm_stream(messages, float(settings["temperature"]), token_limit, notice):
+            if not decided:              # znacznik przerywnika może przyjść w kilku kawałkach
+                head += piece
+                m = FILLER_RE.match(head)
+                if m:
+                    decided, used_filler = True, True
+                    piece = head[m.end():]
+                    await play_filler(m.group(1))
+                elif head.lstrip().startswith("{") and "}" not in head and len(head) < 40:
+                    continue
+                else:
+                    decided = True
+                    piece = re.sub(r"^\s*\{[^}]*\}\s*", "", head)
+                if not piece:
+                    continue
+            if piece and ws is None and twitch_status.get("stage") == "generating":
+                await twitch_stage("first_token", "Model AI rozpoczął odpowiedź")
+            full += piece
+            pending += piece
+            if ws:
+                await hub.send([ws], {"type": "improv_text", "text": full, "done": False})
+            # wypowiadaj zdanie po zdaniu, nie czekając na całą odpowiedź
+            parts = SENTENCE_END.split(pending)
+            while len(parts) > 1:
+                sentence = parts.pop(0)
+                if len(sentence) < 12 and parts:   # bardzo krótkie zdania sklejamy z następnym
+                    parts[0] = sentence + " " + parts[0]
+                    continue
+                speech_chain = queue_sentence(sentence)
+            pending = parts[0] if parts else ""
+            if not spoken and len(pending) > 45:
+                cut = pending.rfind(", ", 30)
+                if cut > 0:
+                    speech_chain = queue_sentence(pending[:cut + 1])
+                    pending = pending[cut + 2:]
+            if len(spoken) >= min(MAX_UTTERANCES, utterance_limit):
+                break   # zamknięcie strumienia przerywa generowanie – postać nie przegaduje
         if pending.strip() and len(spoken) < min(MAX_UTTERANCES, utterance_limit):
             speech_chain = queue_sentence(pending)
         if speech_chain:
             await speech_chain
+        if not used_filler:
+            filler_reset_streak()
         reply = clean_for_speech(" ".join(spoken))
         if not reply:
             if ws is None:
@@ -731,7 +926,8 @@ async def _run_improv(ws: WebSocket | None, kind: str, text: str, review: bool) 
                 twitch_status["last_error"] = "Brak podłączonego ekranu portretu (WebSocket)."
                 await twitch_stage("no_portrait", "Głos wygenerowany, ale nie ma odbiorcy na ekranie")
         if ws:
-            await hub.send([ws], {"type": "improv_text", "text": reply, "done": True, "review": review,
+            await hub.send([ws], {"type": "improv_text", "done": True, "review": review,
+                                  "text": f"{{{filler_cat}}} {reply}" if review and filler_cat else reply,
                                   "ms": int((time.perf_counter() - t0) * 1000)})
         return bool(reply)
     except asyncio.CancelledError:
@@ -862,6 +1058,83 @@ async def get_sounds():
     return out
 
 
+INTERJECTIONS_FILE = ROOT / "przerywniki.md"
+INTERJECTIONS_DIR = SOUNDS / "przerywniki"
+
+
+def interjection_sets() -> list[dict]:
+    """Czyta przerywniki.md: sekcje „## N. Tytuł – `folder`” i ponumerowane teksty."""
+    sets: list[dict] = []
+    try:
+        text = INTERJECTIONS_FILE.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return sets
+    for line in text.splitlines():
+        head = re.match(r"^##\s+\d+\.\s+(.+?)\s+[–-]\s+`([a-z_]+)`", line)
+        if head:
+            sets.append({"title": head.group(1), "folder": head.group(2), "items": []})
+            continue
+        item = re.match(r"^(\d+)\.\s+(.+)$", line.strip())
+        if item and sets:
+            sets[-1]["items"].append({"n": int(item.group(1)), "text": item.group(2)})
+    for s in sets:
+        folder = INTERJECTIONS_DIR / s["folder"]
+        for it in s["items"]:
+            it["takes"] = sorted(p.name for p in folder.glob(f"{it['n']:02d}_*.wav")) if folder.exists() else []
+    return sets
+
+
+def interjection_target(folder: str, n: int) -> Path:
+    if not any(s["folder"] == folder and any(i["n"] == n for i in s["items"]) for s in interjection_sets()):
+        raise ValueError("Nieznana kategoria albo numer tekstu.")
+    d = INTERJECTIONS_DIR / folder
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+@app.get("/api/przerywniki")
+async def get_fillers():
+    return [{"cat": k, "title": v["title"], "count": len(v["files"])} for k, v in filler_categories().items()]
+
+
+@app.get("/nagrania")
+async def recordings_page():
+    return FileResponse(WEB / "nagrania.html")
+
+
+@app.get("/api/nagrania")
+async def get_recordings():
+    return interjection_sets()
+
+
+@app.post("/api/nagrania")
+async def save_recording(request: Request, folder: str, n: int):
+    try:
+        d = interjection_target(folder, n)
+    except ValueError as e:
+        return {"ok": False, "message": str(e)}
+    data = await request.body()
+    if not data.startswith(b"RIFF") or len(data) > 20_000_000:
+        return {"ok": False, "message": "To nie jest poprawny plik WAV."}
+    take = 1
+    while (d / f"{n:02d}_{take}.wav").exists():
+        take += 1
+    (d / f"{n:02d}_{take}.wav").write_bytes(data)
+    return {"ok": True, "file": f"{n:02d}_{take}.wav"}
+
+
+@app.delete("/api/nagrania")
+async def delete_recording(folder: str, n: int, file: str):
+    try:
+        d = interjection_target(folder, n)
+    except ValueError as e:
+        return {"ok": False, "message": str(e)}
+    if not re.fullmatch(rf"{n:02d}_\d+\.wav", file):
+        return {"ok": False, "message": "Zła nazwa pliku."}
+    (d / file).unlink(missing_ok=True)
+    return {"ok": True}
+
+
 @app.get("/api/kwestie")
 async def get_phrases():
     return load_json(PHRASES_FILE, [])
@@ -935,14 +1208,53 @@ async def set_twitch_config(request: Request):
     return {"ok": True, "token_set": bool(twitch_config.get("token"))}
 
 
+async def gemini_models() -> list[str]:
+    key = gemini_key()
+    if not key:
+        return []
+    try:
+        async with httpx.AsyncClient(timeout=5) as c:
+            r = await c.get(f"{GEMINI_API}/models", params={"pageSize": 200}, headers={"x-goog-api-key": key})
+        if r.status_code != 200:
+            return []
+        names = [m["name"].removeprefix("models/") for m in r.json().get("models", [])
+                 if "generateContent" in m.get("supportedGenerationMethods", []) and "flash" in m["name"]
+                 and not any(x in m["name"] for x in ("image", "tts", "audio", "live", "embedding"))]
+        return ["gemini-flash-latest"] + sorted({n for n in names if n != "gemini-flash-latest"}, reverse=True)
+    except httpx.HTTPError:
+        return []
+
+
 @app.get("/api/modele")
 async def get_models():
+    local: list[str] = []
     try:
         async with httpx.AsyncClient(timeout=3) as c:
             tags = (await c.get(f"{OLLAMA_URL}/api/tags")).json()
-        return {"current": settings["llm_model"], "models": [m["name"] for m in tags.get("models", [])]}
+        local = [m["name"] for m in tags.get("models", [])]
     except httpx.HTTPError:
-        return {"current": settings["llm_model"], "models": []}
+        pass
+    cloud = [f"gemini:{n}" for n in (await gemini_models() or ["gemini-flash-latest"])]
+    return {"current": settings["llm_model"], "models": cloud + local, "gemini_key": bool(gemini_key())}
+
+
+@app.post("/api/gemini")
+async def set_gemini(request: Request):
+    """Zapisuje klucz, sprawdza go i przełącza portret na Gemini."""
+    data = await request.json()
+    key = str(data.get("api_key", "")).strip()
+    if key:
+        save_json(GEMINI_FILE, {"api_key": key})
+    if not gemini_key():
+        return {"ok": False, "message": "Brak klucza."}
+    models = await gemini_models()
+    if not models:
+        return {"ok": False, "message": "Google odrzucił klucz albo brak połączenia z internetem."}
+    if not using_gemini():
+        settings["llm_model"] = "gemini:gemini-flash-latest"
+        save_json(SETTINGS_FILE, settings)
+        await hub.status()
+    return {"ok": True, "message": f"Klucz działa. Dostępne modele Flash: {len(models)}."}
 
 
 @app.post("/api/landmarks")
@@ -961,6 +1273,17 @@ async def handle_say(ws: WebSocket, text: str, mood: str | None) -> bool:
         return False
     hub.speech_started.clear()
     t0 = time.perf_counter()
+    m = FILLER_RE.match(text)
+    queued = False
+    if m:
+        text = text[m.end():].strip()
+        furl = pick_filler(m.group(1))
+        filler_reset_streak()            # MG wybrał świadomie – nie licz do serii
+        if furl:
+            await hub.send(hub.portraits, {"type": "say", "url": furl, "text": "", "raw": True, "mood": mood})
+            queued = True
+        if not text:
+            return queued
     try:
         url = await tts(text)
     except Exception as e:  # pokaż błąd w panelu zamiast cichej awarii
@@ -968,7 +1291,7 @@ async def handle_say(ws: WebSocket, text: str, mood: str | None) -> bool:
         return False
     if mood:
         hub.mood = mood
-    await hub.send(hub.portraits, {"type": "say", "url": url, "text": text, "mood": mood})
+    await hub.send(hub.portraits, {"type": "say", "url": url, "text": text, "mood": mood, "queue": queued})
     await hub.send(hub.panels, {"type": "said", "text": text, "ms": int((time.perf_counter() - t0) * 1000)})
     # tekst z suflera też trafia do pamięci postaci, żeby improwizacja wiedziała, co już padło
     improv.history.append({"role": "assistant", "content": text})
@@ -1021,6 +1344,13 @@ async def ws_endpoint(ws: WebSocket):
                     run_gm_improv(ws, msg.get("kind", "direct"), msg.get("text", ""), bool(msg.get("review"))))
                 gm_action_tasks.add(improv.task)
                 improv.task.add_done_callback(gm_action_tasks.discard)
+            elif kind == "filler":
+                url = pick_filler(str(msg.get("cat", "")))
+                filler_reset_streak()
+                if url:
+                    await hub.send(hub.portraits, {"type": "say", "url": url, "text": "", "raw": True})
+                else:
+                    await hub.send([ws], {"type": "error", "message": "Brak nagrań w tej kategorii."})
             elif kind == "forget":
                 improv.history.clear()
                 await hub.status()
@@ -1042,6 +1372,9 @@ async def ws_endpoint(ws: WebSocket):
                     if k in DEFAULT_SETTINGS:
                         settings[k] = v
                 if "llm_model" in new:
+                    if not str(new["llm_model"]).startswith("gemini:"):
+                        settings["local_model"] = new["llm_model"]
+                        save_json(SETTINGS_FILE, settings)
                     asyncio.create_task(warm_up_llm())
                 save_json(SETTINGS_FILE, settings)
                 await hub.send(hub.portraits, {"type": "settings", "settings": settings})
@@ -1102,7 +1435,17 @@ def lan_ips() -> list[str]:
     return sorted(ips) or ["127.0.0.1"]
 
 
+def raise_priority() -> None:
+    """Głos (Piper) liczy się na procesorze – nie może czekać za OBS-em."""
+    if os.name == "nt":
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        if k32.SetPriorityClass(k32.GetCurrentProcess(), 0x80):   # HIGH_PRIORITY_CLASS
+            print("  Priorytet procesora: wysoki")
+
+
 if __name__ == "__main__":
+    raise_priority()
     import uvicorn
 
     print("\n  Ruchomy portret")

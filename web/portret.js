@@ -24,7 +24,8 @@ uniform vec2 uPivot;
 uniform float uJaw, uWidth, uRound, uBrow, uHeadRot, uBreath, uLight, uVig;
 uniform vec2 uBlink, uHeadOff;
 uniform vec3 uTint;
-uniform vec3 uBody;             // całe ciało: przesunięcie x, y, obrót (wiercenie we śnie)
+uniform vec3 uBody;             // całe ciało: przesunięcie x, y, obrót (wiercenie)
+uniform float uBrowD;           // różnica brwi: jedna wyżej, druga niżej
 
 vec2 blink(vec2 P, vec4 E, float b, inout float lash){
   float dx = (P.x - E.x) / E.z;
@@ -34,7 +35,7 @@ vec2 blink(vec2 P, vec4 E, float b, inout float lash){
   float top = E.y - E.w*prof - 1.0;
   float bot = E.y + E.w*prof*0.75;
   float e = mix(top, bot, b);
-  float lidTop = top - E.w*1.4;
+  float lidTop = top - E.w*0.95;   // wąski pas skóry powieki – szerszy wciągał w oko oprawkę okularów
   if (P.y > lidTop && P.y < e) {
     float k = (P.y - lidTop) / max(e - lidTop, 0.001);
     P.y = mix(P.y, mix(lidTop, top, k), hm);
@@ -77,8 +78,8 @@ void main(){
 
   // brwi
   float nx = uMouth.x;
-  P = brow(P, uEyeL, uBrow, sign(nx - uEyeL.x));
-  P = brow(P, uEyeR, uBrow, sign(nx - uEyeR.x));
+  P = brow(P, uEyeL, uBrow + uBrowD, sign(nx - uEyeL.x));
+  P = brow(P, uEyeR, uBrow - uBrowD, sign(nx - uEyeR.x));
 
   // powieki
   float lash = 0.0;
@@ -113,15 +114,26 @@ void main(){
   float cm = smoothstep(top - 0.7, top + 0.9, Pm.y) * (1.0 - smoothstep(bot - 0.9, bot + 0.7, Pm.y)) * lipOn;
   if (cm > 0.0) {
     float depth = (Pm.y - top) / max(bot - top, 1.0);
-    vec3 inside = mix(vec3(0.15, 0.05, 0.045), vec3(0.07, 0.022, 0.02), smoothstep(0.0, 0.8, depth));
-    inside *= 0.55 + 0.45 * (1.0 - ax);                       // kąciki głębiej w cieniu
-    // górne zęby: wąski pas tuż pod wargą, dopiero przy większym otwarciu
-    float teeth = smoothstep(0.0, 0.06, depth) * (1.0 - smoothstep(0.16, 0.3, depth))
-                * (1.0 - smoothstep(0.3, 0.65, ax)) * smoothstep(5.0, 11.0, uJaw);
-    inside = mix(inside, vec3(0.50, 0.45, 0.38) * 0.6, teeth * 0.6);
-    // język przy szerokim otwarciu
-    float tongue = smoothstep(0.55, 0.85, depth) * (1.0 - smoothstep(0.5, 0.8, ax)) * smoothstep(7.0, 13.0, uJaw);
-    inside = mix(inside, vec3(0.30, 0.10, 0.09), tongue * 0.6);
+    // jama ustna: ciepły brąz-czerwień zamiast czerni, najciemniej pod górną wargą i w kącikach
+    vec3 deep = vec3(0.11, 0.038, 0.032), warm = vec3(0.27, 0.095, 0.078);
+    vec3 inside = mix(deep, warm, smoothstep(0.15, 0.9, depth) * (1.0 - 0.8*ax));
+    inside *= 0.6 + 0.4 * (1.0 - ax*ax);
+    // język: zaokrąglony od dołu (wyżej pośrodku), z delikatnym połyskiem; widoczny już przy średnim otwarciu
+    float tongue = smoothstep(0.0, 0.25, depth - (0.62 + 0.3*ax*ax)) * (1.0 - smoothstep(0.45, 0.85, ax))
+                 * smoothstep(3.0, 9.0, uJaw);
+    vec3 tongueCol = mix(vec3(0.27, 0.10, 0.09), vec3(0.40, 0.17, 0.15), smoothstep(0.7, 1.0, depth))
+                   + 0.05 * (1.0 - ax) * smoothstep(0.7, 0.8, depth) * (1.0 - smoothstep(0.8, 0.9, depth));
+    inside = mix(inside, tongueCol, tongue * 0.85);
+    // górne zęby: kość słoniowa z przerwami między zębami, ciemniejsze ku kącikom
+    float tband = smoothstep(0.0, 0.05, depth) * (1.0 - smoothstep(0.18, 0.32, depth));
+    float gaps = 0.8 + 0.2 * smoothstep(0.0, 0.35, abs(sin(dx / max(w, 1.0) * 9.0)));
+    vec3 teethCol = vec3(0.64, 0.58, 0.48) * gaps * (1.0 - 0.45*ax) * (0.88 + 0.12 * (1.0 - depth * 3.0));
+    inside = mix(inside, teethCol, tband * (1.0 - smoothstep(0.35, 0.7, ax)) * smoothstep(3.0, 9.0, uJaw) * 0.85);
+    // cień górnej wargi rzucany do środka
+    inside *= 1.0 - 0.35 * (1.0 - smoothstep(0.0, 0.14, depth));
+    // malarska faktura: lekka „pędzlowa” zmienność i domieszka koloru obrazu
+    float brush = 0.92 + 0.08 * sin(Pm.x * 0.9 + Pm.y * 0.35) * sin(Pm.y * 1.3 - Pm.x * 0.2);
+    inside = mix(inside * brush, col * 0.55, 0.18);
     col = mix(col, inside, cm);
   }
   // cień warg wokół otworu – usta nie wyglądają jak wycięta dziura
@@ -158,7 +170,7 @@ gl.enableVertexAttribArray(loc);
 gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
 const U = {};
 for (const n of ['uTex','uRes','uImg','uEyeL','uEyeR','uMouth','uChinY','uHead','uPivot','uJaw','uWidth','uRound','uBrow',
-                 'uHeadRot','uBreath','uLight','uVig','uBlink','uHeadOff','uTint','uBody'])
+                 'uHeadRot','uBreath','uLight','uVig','uBlink','uHeadOff','uTint','uBody','uBrowD'])
   U[n] = gl.getUniformLocation(prog, n);
 
 const tex = gl.createTexture();
@@ -248,10 +260,11 @@ function applySettings() {
   if (sfxGain) sfxGain.gain.value = Math.max(0, +settings.snore || 0);
 }
 let queue = [], thinking = false, busy = false;
-function playUrl(url) {
+function playUrl(url, raw = false) {
   thinking = false; busy = true;
   audio.src = url;
-  audio.playbackRate = +settings.pitch || 1;
+  // raw = nagrany głos (przerywnik): bez obniżania tonu, pogłos komnaty zostaje
+  audio.playbackRate = raw ? 1 : (+settings.pitch || 1);
   audio.play().catch(err => {
     console.warn('Odtwarzanie zablokowane – kliknij ekran.', err);
     if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'audio_ready', value: false }));
@@ -263,7 +276,7 @@ audio.addEventListener('error', () => {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'portrait_error', message: `Nie można odtworzyć pliku głosu (${detail}).` }));
 });
 audio.addEventListener('ended', () => {
-  if (queue.length) { setTimeout(() => queue.length && playUrl(queue.shift()), 180); return; }  // krótki oddech między zdaniami
+  if (queue.length) { setTimeout(() => { if (queue.length) { const q = queue.shift(); playUrl(q.url, q.raw); } }, 180); return; }  // krótki oddech między zdaniami
   busy = false; setSpeaking(false);
 });
 audio.addEventListener('pause', () => setSpeaking(false));
@@ -464,6 +477,51 @@ function updateSleep(dt, t, on) {
   if (fx < 1.2) out.lid = 0.14 * Math.abs(Math.sin(fx * 25)) * (1 - fx / 1.2);
   return out;
 }
+// ------------------------------------------------------------------ mimika na jawie: brwi, wiercenie, ramiona
+const IDL = { brow: 0, browT: 0, diff: 0, diffT: 0, hold: 0, nextBrow: 3, envSlow: 0,
+              pose: { bx: 0, by: 0, br: 0, hr: 0 }, from: null, to: null, t0: 0, dur: 0, next: 10,
+              shrug: -99, nextShrug: 20 };
+function updateIdle(dt, t, on) {
+  const k = (s) => 1 - Math.exp(-dt * s);
+  // brwi od niechcenia: unosi, marszczy, czasem tylko jedną
+  IDL.nextBrow -= dt;
+  if (IDL.nextBrow <= 0) {
+    const r = Math.random();
+    IDL.browT = r < 0.45 ? rand(-2.8, -1.5) : r < 0.7 ? rand(0.8, 1.6) : 0;
+    IDL.diffT = Math.random() < 0.35 ? rand(-1.6, 1.6) : 0;
+    IDL.hold = t + rand(0.6, 1.8); IDL.nextBrow = rand(3, 10);
+  }
+  if (t > IDL.hold) { IDL.browT = 0; IDL.diffT = 0; }
+  IDL.brow = lerp(IDL.brow, IDL.browT, k(6)); IDL.diff = lerp(IDL.diff, IDL.diffT, k(6));
+  // w mowie brwi podskakują przy mocniej akcentowanych sylabach
+  IDL.envSlow = lerp(IDL.envSlow, env, k(2));
+  const accent = Math.max(0, env - IDL.envSlow - 0.15) * 4;
+  // wiercenie na krześle i zmiana przechylenia głowy – drobniej niż we śnie
+  IDL.next -= dt;
+  if (on && !IDL.from && IDL.next <= 0) {
+    IDL.from = { ...IDL.pose };
+    IDL.to = { bx: rand(-4, 4), by: rand(0, 2), br: rand(-0.012, 0.012), hr: rand(-0.03, 0.03) };
+    IDL.t0 = t; IDL.dur = rand(0.9, 1.8); IDL.next = rand(10, 25);
+  }
+  let shake = 0;
+  if (IDL.from) {
+    const x = Math.min(1, (t - IDL.t0) / IDL.dur), e = ease(x);
+    for (const key in IDL.pose) IDL.pose[key] = lerp(IDL.from[key], IDL.to[key], e);
+    shake = Math.sin(x * Math.PI);
+    if (x >= 1) IDL.from = null;
+  }
+  if (!on) for (const key in IDL.pose) IDL.pose[key] = lerp(IDL.pose[key], 0, k(2));
+  // wzruszenie ramion: szybko w górę, wolniej w dół
+  IDL.nextShrug -= dt;
+  if (on && IDL.nextShrug <= 0) { IDL.shrug = t; IDL.nextShrug = rand(18, 45); }
+  const sx = t - IDL.shrug;
+  const shrug = sx < 0.25 ? ease(sx / 0.25) : sx < 0.45 ? 1 : sx < 1.1 ? 1 - ease((sx - 0.45) / 0.65) : 0;
+  const w = on ? 1 : 0;
+  return { brow: (IDL.brow - accent) * w, browD: IDL.diff * w,
+           bx: IDL.pose.bx + shake * 1.2 * Math.sin(t * 9), by: IDL.pose.by - shrug * 3.5 * w,
+           br: IDL.pose.br, hr: IDL.pose.hr + shake * 0.006 * Math.sin(t * 7) };
+}
+
 // chrapnięcia przy wdechu – seriami, z przerwami na ciszę
 function maybeSnore(on, period) {
   const cycle = Math.floor((breathPhase + Math.PI / 2) / (2 * Math.PI));   // nowy cykl = początek wdechu
@@ -498,8 +556,8 @@ function connect() {
     else if (m.type === 'prepare') { if (mood === 'sleep') setMood('idle'); }
     else if (m.type === 'say') {
       if (m.mood) setMood(m.mood); else if (mood === 'sleep') setMood('idle');
-      if (m.queue && (busy || queue.length)) queue.push(m.url);   // kolejne zdanie improwizacji
-      else { queue = []; playUrl(m.url); }
+      if (m.queue && (busy || queue.length)) queue.push({ url: m.url, raw: !!m.raw });   // kolejne zdanie improwizacji
+      else { queue = []; playUrl(m.url, !!m.raw); }
     }
     else if (m.type === 'thinking') thinking = !!m.value;
     else if (m.type === 'stop') { queue = []; thinking = false; busy = false; audio.pause(); }
@@ -538,6 +596,7 @@ function frame(now) {
   readSnore(dt);
   const asleep = mood === 'sleep' && !speaking;
   const Z = updateSleep(dt, t, asleep);
+  const I = updateIdle(dt, t, mood !== 'sleep');
 
   // mruganie
   let blinkAnim = 0;
@@ -545,8 +604,11 @@ function frame(now) {
   if (nextBlink <= 0 && blinkT < 0) { blinkT = 0; doubleBlink = Math.random() < 0.18; nextBlink = 2.2 + Math.random() * 4.5; }
   if (blinkT >= 0) {
     blinkT += dt;
-    const d = 0.16;
-    blinkAnim = blinkT < 0.06 ? blinkT / 0.06 : Math.max(0, 1 - (blinkT - 0.06) / (d - 0.06));
+    // zamykanie 0,12 s, pełne zamknięcie 0,07 s, otwieranie 0,2 s – przy 30 kl./s powieka na pewno dochodzi do końca
+    const CLOSE = 0.12, HOLD = 0.07, d = CLOSE + HOLD + 0.2;
+    blinkAnim = blinkT < CLOSE ? ease(blinkT / CLOSE)
+              : blinkT < CLOSE + HOLD ? 1
+              : Math.max(0, 1 - ease((blinkT - CLOSE - HOLD) / (d - CLOSE - HOLD)));
     if (blinkT > d) { if (doubleBlink) { blinkT = -0.12; doubleBlink = false; } else blinkT = -1; }
   } else if (blinkT < -0.5) { /* czeka */ } else if (blinkT < 0 && blinkT > -1) { blinkT += dt; if (blinkT >= 0) blinkT = 0; }
   const b = Math.max(0, Math.max(cur.blink, blinkAnim) - Z.lid);
@@ -565,7 +627,7 @@ function frame(now) {
   // we śnie usta lekko uchylone w rytm oddechu, szerzej przy chrapnięciu i mlaskaniu
   const sleepJaw = (1 - awake) * (0.08 + 0.06 * inhale) + snoreEnv * 0.4 + Z.jaw;
   const jaw = Math.max(env * (+settings.mouth || 1), sleepJaw) * jawMax;
-  oy += env * 2.2 + snoreEnv * 1.5; rot += env * 0.008 * Math.sin(t * 2.1);
+  oy += env * 2.2 + snoreEnv * 1.5; rot += env * 0.008 * Math.sin(t * 2.1) + I.hr;
   const flicker = 1 + 0.012 * Math.sin(t * 7.3) + 0.008 * Math.sin(t * 13.1 + 2) + 0.006 * Math.sin(t * 2.3);
 
   const D = derived();
@@ -580,8 +642,9 @@ function frame(now) {
   gl.uniform1f(U.uJaw, jaw);
   gl.uniform1f(U.uWidth, width);
   gl.uniform1f(U.uRound, Math.max(round, snoreEnv * 0.6));
-  gl.uniform3f(U.uBody, Z.bx + Z.bx2, Z.by, Z.br);
-  gl.uniform1f(U.uBrow, cur.brow);
+  gl.uniform3f(U.uBody, Z.bx + Z.bx2 + I.bx, Z.by + I.by, Z.br + I.br);
+  gl.uniform1f(U.uBrow, cur.brow + I.brow);
+  gl.uniform1f(U.uBrowD, I.browD);
   gl.uniform1f(U.uHeadRot, rot);
   gl.uniform1f(U.uBreath, breath);
   gl.uniform1f(U.uLight, cur.light * flicker);

@@ -42,6 +42,26 @@ Własne nagrania wrzuć do `web/assets/dzwieki/kominek` (jedno zapętlone) i `we
 (kilka krótkich, losowane bez powtórzeń pod rząd). Bez plików oba dźwięki są generowane w przeglądarce.
 Po dodaniu plików odśwież ekran portretu.
 
+## Przerywniki nagrane Twoim głosem
+
+Teksty są w `przerywniki.md` (12 kategorii), nagrywasz je na stronie `/nagrania` (link w panelu). AI może zacząć
+odpowiedź znacznikiem kategorii, np. `{namysl}` – portret od razu odtwarza losowe nagranie z tej kategorii
+(bez obniżania tonu), a resztę mówi Piper. Serwer pilnuje, by to samo nagranie nie powtórzyło się pod rząd
+i by przerywnik nie padał w każdej odpowiedzi. Kategorie bez nagrań są dla AI niewidoczne. W Suflerze możesz
+pisać `{namysl} reszta tekstu`, a w panelu są szybkie przyciski z losowym nagraniem z kategorii.
+
+## Gemini Flash (chmura, domyślnie)
+
+Improwizację domyślnie układa Google Gemini Flash: duży model w chmurze, odpowiada w ułamku sekundy
+i nie obciąża karty graficznej, więc nie walczy z OBS-em. Darmowy klucz utworzysz na
+[aistudio.google.com/apikey](https://aistudio.google.com/apikey), a potem wklej go w panelu (sekcja „Postać” →
+„Klucz Gemini” → „Zapisz i sprawdź klucz”). Klucz trafia do lokalnego pliku `gemini.json`, wykluczonego z gita.
+Bez klucza, bez internetu albo po wyczerpaniu darmowego limitu portret sam przełącza się na lokalnego Bielika,
+a panel pokazuje komunikat. Uwaga: przy Gemini treść rozmów i komentarzy z czatu trafia do Google.
+
+Serwer i lokalna Ollama działają z wysokim priorytetem procesora, żeby głos nie czekał za OBS-em.
+Na karcie graficznej Windows nie pozwala nadać priorytetu modelowi AI – stąd przejście na chmurę.
+
 ## Twitch: odpowiedzi portretu na czat
 
 Portret może czytać wiadomości Twitcha i odpowiadać na nie głosem na streamie. Komputer musi być włączony,

@@ -228,17 +228,48 @@ for (const k of KEYS) {
 }
 
 async function loadModels() {
-  const { current, models } = await (await fetch('/api/modele')).json();
+  const { current, models, gemini_key } = await (await fetch('/api/modele')).json();
   const sel = $('#llm');
   sel.innerHTML = '';
-  for (const m of (models.length ? models : [current])) {
+  const list = models.includes(current) ? models : [current, ...models];
+  for (const m of list) {
     const o = document.createElement('option');
-    o.value = m; o.textContent = m.replace(/^SpeakLeash\//, '') + (models.length ? '' : ' (niedostępny)');
+    o.value = m;
+    o.textContent = m.startsWith('gemini:')
+      ? `☁ ${m.slice(7)} (chmura${gemini_key ? '' : ' – brak klucza'})`
+      : `💻 ${m.replace(/^SpeakLeash\//, '')} (lokalnie)`;
     o.selected = m === current; sel.appendChild(o);
   }
-  sel.onchange = () => { send({ type: 'settings', settings: { llm_model: sel.value } }); note('Wczytuję model… (do 30 s)'); };
+  $('#gem-key').placeholder = gemini_key ? 'klucz zapisany – wklej nowy, aby zmienić' : 'wklej klucz API z AI Studio';
+  sel.onchange = () => {
+    send({ type: 'settings', settings: { llm_model: sel.value } });
+    note(sel.value.startsWith('gemini:') ? 'Przełączono na Gemini (chmura).' : 'Wczytuję model lokalny… (do 30 s)');
+  };
+}
+$('#gem-save').onclick = async () => {
+  note('Sprawdzam klucz…');
+  const r = await (await fetch('/api/gemini', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ api_key: $('#gem-key').value.trim() }) })).json();
+  $('#gem-key').value = '';
+  note(r.message, !r.ok);
+  loadModels();
+};
+
+async function loadFillers() {
+  try {
+    const cats = await (await fetch('/api/przerywniki')).json();
+    if (!cats.length) return;
+    const box = $('#fillers'); box.innerHTML = '';
+    for (const c of cats) {
+      const b = document.createElement('button');
+      b.textContent = `${c.title} (${c.count})`;
+      b.onclick = () => send({ type: 'filler', cat: c.cat });
+      box.appendChild(b);
+    }
+  } catch { /* stary serwer bez przerywników */ }
 }
 
+loadFillers();
 loadPhrases();
 loadCharacter();
 loadKnowledgeBase();
